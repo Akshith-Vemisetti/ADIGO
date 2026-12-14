@@ -1,0 +1,1 @@
+"""ADIGO backend package."""

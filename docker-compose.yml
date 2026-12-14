@@ -1,0 +1,182 @@
+x-backend-env: &backend-env
+  APP_NAME: ${APP_NAME:-ADIGO}
+  APP_ENV: ${APP_ENV:-development}
+  DEBUG: ${DEBUG:-true}
+  API_V1_PREFIX: ${API_V1_PREFIX:-/api/v1}
+  BACKEND_HOST: 0.0.0.0
+  BACKEND_PORT: 8000
+  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+  CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173"]}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: ${LOG_FORMAT:-console}
+  MONGODB_URL: ${DOCKER_MONGODB_URL:-mongodb://mongodb:27017}
+  MONGODB_DATABASE: ${MONGODB_DATABASE:-adigo}
+  QDRANT_URL: ${DOCKER_QDRANT_URL:-http://qdrant:6333}
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+  REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-secret-change-in-production-32bytes}
+  JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  REFRESH_COOKIE_NAME: ${REFRESH_COOKIE_NAME:-adigo_refresh_token}
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
+  COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+  STORAGE_LOCAL_ROOT: /data/uploads
+  MAX_UPLOAD_FILE_SIZE_MB: ${MAX_UPLOAD_FILE_SIZE_MB:-25}
+  MAX_UPLOAD_FILES_PER_REQUEST: ${MAX_UPLOAD_FILES_PER_REQUEST:-10}
+  MAX_DOCX_UNCOMPRESSED_SIZE_MB: ${MAX_DOCX_UNCOMPRESSED_SIZE_MB:-100}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fastembed}
+  DENSE_EMBEDDING_MODEL: ${DENSE_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+  DENSE_EMBEDDING_DIMENSIONS: ${DENSE_EMBEDDING_DIMENSIONS:-384}
+  SPARSE_EMBEDDING_MODEL: ${SPARSE_EMBEDDING_MODEL:-Qdrant/bm25}
+  FASTEMBED_CACHE_PATH: /data/fastembed_cache
+  QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-adigo_chunks}
+  CHUNK_SIZE_TOKENS: ${CHUNK_SIZE_TOKENS:-400}
+  CHUNK_OVERLAP_TOKENS: ${CHUNK_OVERLAP_TOKENS:-60}
+  MIN_CHUNK_TOKENS: ${MIN_CHUNK_TOKENS:-20}
+  MODEL_MAX_TOKENS: ${MODEL_MAX_TOKENS:-512}
+  INGESTION_MAX_ATTEMPTS: ${INGESTION_MAX_ATTEMPTS:-3}
+  INGESTION_JOB_TIMEOUT_SECONDS: ${INGESTION_JOB_TIMEOUT_SECONDS:-300}
+
+services:
+  mongodb:
+    image: mongo:8.0
+    container_name: adigo-mongodb
+    restart: unless-stopped
+    ports:
+      - "${MONGODB_PORT:-27017}:27017"
+    volumes:
+      - mongodb_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - adigo_network
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    container_name: adigo-qdrant
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - adigo_network
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: adigo-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - adigo_network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: adigo-backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      <<: *backend-env
+    volumes:
+      - ./backend/app:/app/app
+      - uploads_data:/data/uploads
+      - fastembed_cache:/data/fastembed_cache
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - adigo_network
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: adigo-worker
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+    volumes:
+      - ./backend/app:/app/app
+      - uploads_data:/data/uploads
+      - fastembed_cache:/data/fastembed_cache
+    command: ["arq", "app.workers.ingestion_worker.WorkerSettings"]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - adigo_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: adigo-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api/v1}
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - adigo_network
+
+volumes:
+  mongodb_data:
+  qdrant_data:
+  redis_data:
+  uploads_data:
+  fastembed_cache:
+
+networks:
+  adigo_network:
+    driver: bridge
