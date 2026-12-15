@@ -22,6 +22,10 @@ class ConversationDocument(BaseModel):
     provider: LLMProviderId
     model: str
     selected_document_ids: list[str] = Field(default_factory=list)
+    memory_summary: str = ""
+    summary_cursor: str | None = None
+    summary_updated_at: datetime | None = None
+    summary_version: int = 0
     message_count: int = 0
     last_message_at: datetime | None = None
     created_at: datetime
@@ -38,6 +42,10 @@ class ConversationDocument(BaseModel):
             title=str(doc["title"]),
             provider=doc["provider"],
             model=str(doc["model"]),
+            memory_summary=doc.get("memory_summary", ""),
+            summary_cursor=doc.get("summary_cursor"),
+            summary_updated_at=doc.get("summary_updated_at"),
+            summary_version=doc.get("summary_version", 0),
             selected_document_ids=[str(item) for item in doc.get("selected_document_ids", [])],
             message_count=int(doc.get("message_count", 0)),
             last_message_at=ensure_utc(last_msg_raw) if last_msg_raw is not None else None,

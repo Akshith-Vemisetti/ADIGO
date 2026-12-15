@@ -248,3 +248,23 @@ class MessageRepository:
             {"user_id": user_id, "conversation_id": {"$in": conversation_ids}}
         )
         return int(result.deleted_count)
+
+    async def memory_window(
+        self, conversation_id: str, user_id: str, after: str | None, before: str
+    ) -> list[MessageDocument]:
+        bounds = {"$lt": parse_object_id(before)}
+        if after:
+            bounds["$gt"] = parse_object_id(after)
+        cursor = (
+            self._collection.find(
+                {
+                    "conversation_id": conversation_id,
+                    "user_id": user_id,
+                    "status": "completed",
+                    "_id": bounds,
+                }
+            )
+            .sort("_id", ASCENDING)
+            .limit(64)
+        )
+        return [MessageDocument.from_mongo(doc) for doc in await cursor.to_list(length=64)]

@@ -143,7 +143,10 @@ def test_live_groq_and_gemini_grounded_rag_end_to_end() -> None:
             groq_frames = _parse_sse(groq_stream.text)
             assert groq_frames[-1][0] == "done", groq_frames
             groq_stages = [p["stage"] for name, p in groq_frames if name == "status"]
-            assert "understanding_question" in groq_stages
+            if "planning" in groq_stages:
+                assert {"grading_evidence", "verifying_answer"} <= set(groq_stages)
+            else:
+                assert "understanding_question" in groq_stages
             assert "searching_documents" in groq_stages
             assert "fusing_results" in groq_stages
             assert "diversifying_results" in groq_stages

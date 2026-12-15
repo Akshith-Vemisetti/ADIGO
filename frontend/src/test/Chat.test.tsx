@@ -381,7 +381,11 @@ const server = setupServer(
         { event: 'status', data: { stage: 'fusing_results' } },
         { event: 'status', data: { stage: 'reranking_evidence' } },
         { event: 'status', data: { stage: 'diversifying_results' } },
+        { event: 'status', data: { stage: 'grading_evidence' } },
+        { event: 'status', data: { stage: 'refining_search' } },
         { event: 'status', data: { stage: 'generating_answer', provider, model } },
+        { event: 'status', data: { stage: 'verifying_answer' } },
+        { event: 'status', data: { stage: 'revising_answer' } },
         { event: 'token', data: { content: 'RRF and MMR selected diverse sources [1].' } },
         {
           event: 'done',
@@ -754,7 +758,7 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     );
   });
 
-  it('renders Phase 5 adaptive status stages, degraded notice, and keeps internal scores hidden', async () => {
+  it('renders Phase 6 corrective status stages, degraded notice, and keeps internal scores hidden', async () => {
     const user = userEvent.setup();
     streamMode = 'phase5_stages_degraded';
     renderAt('/collections/col-1/chat/conv-1');
@@ -770,7 +774,11 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
       'Combining evidence…',
       'Reranking the strongest sources…',
       'Removing duplicate evidence…',
+      'Checking document evidence',
+      'Looking for missing details',
       'Generating the answer…',
+      'Checking answer and citations',
+      'Revising the answer',
     ];
     for (const label of expectedLabels) {
       await waitFor(
@@ -783,7 +791,7 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('degraded-retrieval-notice')).toHaveTextContent(
-        'Local reranking was temporarily skipped',
+        'Some retrieval or verification steps were unavailable',
       );
     });
     expect(document.body.textContent).not.toMatch(/fused_score|reranker_score|standalone_query/);

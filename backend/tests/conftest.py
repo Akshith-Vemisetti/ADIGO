@@ -22,6 +22,7 @@ def test_settings(tmp_path: Path) -> Settings:
     return Settings(
         APP_NAME="ADIGO",
         APP_ENV="test",
+        CORRECTIVE_RAG_ENABLED=False,  # Phase 1-5 regression fixtures
         DEBUG=False,
         LOG_LEVEL="WARNING",
         LOG_FORMAT="json",

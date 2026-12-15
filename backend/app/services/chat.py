@@ -36,6 +36,7 @@ from app.services.rag.prompts import (
 )
 from app.services.rag.query_planner import QueryPlanner
 from app.services.rag.retriever import DenseRetriever
+from app.services.rag.workflow import Workflow, verified_chunks
 from app.services.reranking.base import RerankerProvider
 
 logger = structlog.get_logger("app.services.chat")
@@ -198,7 +199,10 @@ class ChatService:
         recent_completed = await self._messages.list_recent_completed_window(
             conversation_id=conversation.id,
             user_id=user_id,
-            limit=self._settings.CHAT_HISTORY_MAX_MESSAGES + 1,
+            limit=max(
+                self._settings.CHAT_HISTORY_MAX_MESSAGES, self._settings.MEMORY_RECENT_MESSAGES
+            )
+            + 1,
         )
         prior_turns = [msg for msg in recent_completed if msg.id != user_msg.id]
         bounded_history = select_bounded_history(
@@ -210,21 +214,69 @@ class ChatService:
 
         # Stage 1: Phase 5 Adaptive Retrieval Pipeline
         pipeline_outcome: PipelineOutcome | None = None
+        workflow = (
+            Workflow(
+                conversation,
+                llm_provider,
+                self._pipeline,
+                self._messages,
+                self._conversations,
+                self._settings,
+                token_counter,
+                request_id,
+                request.is_disconnected,
+            )
+            if self._settings.CORRECTIVE_RAG_ENABLED
+            else None
+        )
         try:
-            async for item in self._pipeline.execute(
-                user_id=user_id,
-                collection_id=conversation.collection_id,
-                conversation_id=conversation.id,
-                selected_document_ids=conversation.selected_document_ids,
-                original_question=payload.content,
-                recent_history=bounded_history,
-                llm_provider=llm_provider,
-                request_id=request_id,
-            ):
+            events = (
+                workflow.execute(payload.content, prior_turns)
+                if workflow
+                else self._pipeline.execute(
+                    user_id=user_id,
+                    collection_id=conversation.collection_id,
+                    conversation_id=conversation.id,
+                    selected_document_ids=conversation.selected_document_ids,
+                    original_question=payload.content,
+                    recent_history=bounded_history,
+                    llm_provider=llm_provider,
+                    request_id=request_id,
+                )
+            )
+            async for item in events:
                 if isinstance(item, PipelineStageEvent):
-                    yield format_sse_event("status", {"stage": item.stage})
+                    yield format_sse_event(
+                        "status",
+                        {
+                            "stage": item.stage,
+                            "provider": llm_provider.provider_id,
+                            "model": llm_provider.model_id,
+                        },
+                    )
                 else:
                     pipeline_outcome = item
+        except asyncio.CancelledError:
+            if workflow:
+                cancelled = await self._messages.create_assistant_message(
+                    conversation_id=conversation.id,
+                    user_id=user_id,
+                    provider=llm_provider.provider_id,
+                    model=llm_provider.model_id,
+                    initial_status="cancelled",
+                )
+                await self._messages.finalize_assistant_message(
+                    message_id=cancelled.id,
+                    user_id=user_id,
+                    status="cancelled",
+                    content="",
+                    citations=[],
+                    error_code="GENERATION_CANCELLED",
+                )
+                await self._conversations.record_message_activity(
+                    conversation_id=conversation.id, user_id=user_id, message_delta=1
+                )
+            raise
         except NormalizedLLMError as exc:
             latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
             failed_msg = await self._messages.create_assistant_message(
@@ -270,7 +322,7 @@ class ChatService:
                 user_id=user_id,
                 provider=llm_provider.provider_id,
                 model=llm_provider.model_id,
-                initial_status="completed",
+                initial_status="streaming",
                 retrieval_metadata=retrieval_meta,
             )
             final_msg = await self._messages.finalize_assistant_message(
@@ -288,6 +340,8 @@ class ChatService:
                 message_delta=1,
             )
             msg_out = final_msg or assistant_msg
+            if workflow:
+                yield format_sse_event("status", {"stage": "complete"})
             yield format_sse_event("token", {"content": INSUFFICIENT_EVIDENCE_MESSAGE})
             yield format_sse_event("citations", {"citations": []})
             yield format_sse_event(
@@ -344,15 +398,16 @@ class ChatService:
             retrieval_metadata=retrieval_meta,
         )
 
-        yield format_sse_event(
-            "status",
-            {
-                "stage": "generating_answer",
-                "provider": llm_provider.provider_id,
-                "model": llm_provider.model_id,
-                "degraded": bool(retrieval_meta.degraded_flags),
-            },
-        )
+        if not workflow:
+            yield format_sse_event(
+                "status",
+                {
+                    "stage": "generating_answer",
+                    "provider": llm_provider.provider_id,
+                    "model": llm_provider.model_id,
+                    "degraded": bool(retrieval_meta.degraded_flags),
+                },
+            )
         logger.info(
             "generation_started",
             request_id=request_id,
@@ -369,7 +424,12 @@ class ChatService:
         latest_usage: TokenUsage | None = None
 
         try:
-            async for chunk in llm_provider.stream_chat(prompt_messages, cancel_event=cancel_event):
+            chunks = (
+                verified_chunks(workflow.answer, workflow.usage)
+                if workflow
+                else llm_provider.stream_chat(prompt_messages, cancel_event=cancel_event)
+            )
+            async for chunk in chunks:
                 if await request.is_disconnected():
                     cancel_event.set()
                     break
@@ -590,6 +650,8 @@ class ChatService:
         )
         msg_out = final_msg or assistant_msg
 
+        if workflow:
+            yield format_sse_event("status", {"stage": "complete"})
         yield format_sse_event("citations", {"citations": serialized_citations})
         yield format_sse_event(
             "done",

@@ -30,6 +30,16 @@ class PersistedCitation(BaseModel):
 class RetrievalMetadata(BaseModel):
     """Internal retrieval diagnostics attached to assistant messages (never confidence scores)."""
 
+    graph_version: str | None = None
+    final_decision: str | None = None
+    evidence_grade: str | None = None
+    conflict_detected: bool = False
+    corrective_attempts: int = 0
+    revision_attempts: int = 0
+    missing_aspect_count: int = 0
+    citation_validation_passed: bool | None = None
+    answer_verification_result: str | None = None
+    stage_latencies: dict[str, float] = Field(default_factory=dict)
     retrieved_count: int = 0
     selected_count: int = 0
     insufficient_evidence: bool = False

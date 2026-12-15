@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 const API_ORIGIN = 'http://localhost:8000';
 const IS_LIVE_LLM = process.env.RUN_LIVE_LLM_TESTS === 'true';
 
-test.describe('ADIGO Phase 5 Adaptive Retrieval & Grounded RAG Chat E2E', () => {
+test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => {
   test('full flow: multi-doc ingest -> factual + follow-up + comparative chat (Groq -> Gemini) -> citations -> reload -> delete -> logout', async ({
     page,
   }) => {
@@ -40,8 +40,8 @@ test.describe('ADIGO Phase 5 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     await page.getByLabel(/^password$/i).fill(password);
     await page.getByRole('button', { name: /^sign in$/i }).click();
     await expect(page.getByText(`Welcome back, ${fullName}`)).toBeVisible();
-    await expect(page.getByText('Phase 5 Build')).toBeVisible();
-    await expect(page.getByText('Adaptive Hybrid Retrieval')).toBeVisible();
+    await expect(page.getByText('Phase 6 Build')).toBeVisible();
+    await expect(page.getByText('Corrective Agentic RAG')).toBeVisible();
 
     // 2. Create collection & upload two complementary documents (Markdown + TXT)
     await page.getByRole('button', { name: /new collection/i }).click();
@@ -272,7 +272,10 @@ test.describe('ADIGO Phase 5 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     // 4. Ask first grounded question with Groq
     await page.getByTestId('chat-question-input').fill('What embedding dimensions does ADIGO use?');
     await page.getByTestId('send-question-button').click();
-    await expect(page.getByText(/384/i)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/384/i).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('streaming-assistant-bubble')).not.toBeVisible({
+      timeout: 10_000,
+    });
 
     // Open citation badge [1]
     await page.getByTestId('citation-badge-1').first().click();

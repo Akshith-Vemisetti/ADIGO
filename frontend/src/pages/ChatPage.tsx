@@ -58,6 +58,22 @@ interface StreamingDraft {
 
 function stageLabel(stage: StreamStatusStage): string {
   switch (stage) {
+    case 'loading_memory':
+      return 'Loading conversation context';
+    case 'planning':
+      return 'Planning your question';
+    case 'grading_evidence':
+      return 'Checking document evidence';
+    case 'refining_search':
+      return 'Looking for missing details';
+    case 'building_context':
+      return 'Preparing sources';
+    case 'verifying_answer':
+      return 'Checking answer and citations';
+    case 'revising_answer':
+      return 'Revising the answer';
+    case 'complete':
+      return 'Complete';
     case 'understanding_question':
       return 'Understanding your question…';
     case 'rewriting_query':
@@ -331,7 +347,7 @@ export function ChatPage() {
       clientMessageId,
       userContent: trimmed,
       assistantContent: '',
-      stage: 'understanding_question',
+      stage: 'loading_memory',
       provider: targetConversation.provider,
       model: targetConversation.model,
       citations: [],
@@ -380,10 +396,10 @@ export function ChatPage() {
                   }
                 : null,
             );
-            if (donePayload.degraded) {
-              setRetrievalNotice(
-                'Local reranking was temporarily skipped; showing fused and diversified sources.',
-              );
+            if (donePayload.insufficient_evidence) {
+              setRetrievalNotice('The selected documents do not support an answer.');
+            } else if (donePayload.degraded) {
+              setRetrievalNotice('Some retrieval or verification steps were unavailable.');
             }
           },
           onError: (errPayload) => {

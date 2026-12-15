@@ -108,6 +108,16 @@ class Settings(BaseSettings):
     MAX_CONTEXT_TOKENS: int = Field(default=4500, ge=256, le=32000)
     MIN_RETRIEVAL_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
 
+    CORRECTIVE_RAG_ENABLED: bool = True
+    MAX_CORRECTIVE_ATTEMPTS: int = Field(default=1, ge=0, le=1)
+    EVIDENCE_GRADING_ENABLED: bool = True
+    ANSWER_VERIFICATION_ENABLED: bool = True
+    MAX_ANSWER_REVISIONS: int = Field(default=1, ge=0, le=1)
+    MEMORY_SUMMARIZATION_ENABLED: bool = True
+    MEMORY_SUMMARY_TRIGGER_TOKENS: int = Field(default=3000, ge=128, le=12000)
+    MEMORY_RECENT_MESSAGES: int = Field(default=6, ge=1, le=20)
+    MEMORY_SUMMARY_MAX_TOKENS: int = Field(default=700, ge=64, le=1200)
+    LANGGRAPH_RECURSION_LIMIT: int = Field(default=20, ge=16, le=32)
     CHAT_HISTORY_MAX_MESSAGES: int = Field(default=8, ge=0, le=50)
     CHAT_HISTORY_MAX_TOKENS: int = Field(default=2000, ge=128, le=16000)
 

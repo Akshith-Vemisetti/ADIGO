@@ -793,3 +793,221 @@ class TestStreamingRAGAndPersistence:
         ).json()["items"]
         assert msgs[-1]["status"] == "cancelled"
         assert msgs[-1]["error_code"] == "GENERATION_CANCELLED"
+
+
+@pytest.mark.parametrize("name", ["direct", "partial", "unsupported", "mismatch", "error"])
+async def test_phase6_sse_boundary(
+    name: str,
+    app_instance: FastAPI,
+    mock_qdrant_client: AsyncMock,
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.eval_phase6 import Scenario
+
+    from app.services.llm.groq_provider import GroqProvider
+
+    app_instance.state.settings.CORRECTIVE_RAG_ENABLED = True
+    headers, uid = await _register_and_login(client, email="graph@example.com")
+    col = await _create_collection(client, headers, "Workflow")
+    doc = await _seed_document(app_instance, user_id=uid, collection_id=col)
+    cid = (
+        await client.post(f"/api/v1/collections/{col}/conversations", headers=headers, json={})
+    ).json()["id"]
+    case = Scenario("direct" if name == "error" else name)
+    mock_qdrant_client.query_points = AsyncMock(
+        return_value=SimpleNamespace(
+            points=[
+                SimpleNamespace(
+                    id="ch",
+                    score=0.9,
+                    payload=dict(
+                        chunk_id="ch",
+                        document_id=doc,
+                        user_id=uid,
+                        collection_id=col,
+                        source_name="architecture.pdf",
+                        file_type="pdf",
+                        page_number=1,
+                        section=None,
+                        chunk_index=0,
+                        text="Iris is located in Pune.",
+                        token_count=7,
+                    ),
+                )
+            ]
+        )
+    )
+    monkeypatch.setattr(GroqProvider, "complete_chat", case.complete)
+    if name == "error":
+
+        def fail(*args: Any, **kwargs: Any) -> None:
+            raise NormalizedLLMError(code="PROVIDER_RATE_LIMITED", message="busy")
+
+        monkeypatch.setattr(GroqProvider, "stream_chat", fail)
+    else:
+        monkeypatch.setattr(GroqProvider, "stream_chat", case.generate)
+    response = await client.post(
+        f"/api/v1/conversations/{cid}/messages/stream",
+        headers=headers,
+        json={"content": case.question, "client_message_id": "phase6-case"},
+    )
+    frames = _parse_sse_frames(response.text)
+    sequence = [d["stage"] if n == "status" else n for n, d in frames]
+    search = ["searching_documents", "fusing_results", "diversifying_results", "grading_evidence"]
+    expected = ["loading_memory", "planning", *search]
+    if name == "partial":
+        expected += ["refining_search", *search]
+    if name == "unsupported":
+        expected += ["complete", "token", "citations", "done"]
+    else:
+        expected += ["building_context", "generating_answer"]
+        if name == "error":
+            expected += ["error"]
+        else:
+            expected += ["verifying_answer"]
+            if name == "mismatch":
+                expected += ["revising_answer", "verifying_answer"]
+            expected += ["sources", "token", "complete", "citations", "done"]
+    assert sequence == expected
+    assert "[99]" not in response.text
+    if name not in {"unsupported", "error"}:
+        assert frames[-1][1]["citations"][0]["document_id"] == doc
+    if name == "unsupported":
+        assert frames[-1][1]["insufficient_evidence"] and not frames[-1][1]["citations"]
+    for suffix in ("", "/messages"):
+        result = await client.get(f"/api/v1/conversations/{cid}{suffix}", headers=headers)
+        assert result.status_code == 200
+        for private in (
+            "memory_summary",
+            "retrieval_metadata",
+            "evidence_grade",
+            "stage_latencies",
+            "conflict_detected",
+        ):
+            assert private not in result.text
+
+
+async def test_phase6_long_memory_summarization_api_isolation(
+    app_instance: FastAPI,
+    memory_db: Any,
+    mock_qdrant_client: AsyncMock,
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from scripts.eval_phase6 import Scenario
+
+    from app.services.llm.groq_provider import GroqProvider
+
+    settings = app_instance.state.settings
+    monkeypatch.setattr(settings, "CORRECTIVE_RAG_ENABLED", True)
+    monkeypatch.setattr(settings, "MEMORY_SUMMARY_TRIGGER_TOKENS", 128)
+    monkeypatch.setattr(settings, "MEMORY_RECENT_MESSAGES", 2)
+
+    headers, uid = await _register_and_login(client, email="mem@example.com")
+    col = await _create_collection(client, headers, "Memory")
+    doc = await _seed_document(app_instance, user_id=uid, collection_id=col)
+    cid = (
+        await client.post(f"/api/v1/collections/{col}/conversations", headers=headers, json={})
+    ).json()["id"]
+
+    mock_qdrant_client.query_points = AsyncMock(
+        return_value=SimpleNamespace(
+            points=[
+                SimpleNamespace(
+                    id="ch",
+                    score=0.9,
+                    payload=dict(
+                        chunk_id="ch",
+                        document_id=doc,
+                        user_id=uid,
+                        collection_id=col,
+                        source_name="architecture.pdf",
+                        file_type="pdf",
+                        page_number=1,
+                        section=None,
+                        chunk_index=0,
+                        text="Iris is located in Pune.",
+                        token_count=7,
+                    ),
+                )
+            ]
+        )
+    )
+    case = Scenario("direct")
+    seen_planner_prompts: list[str] = []
+
+    async def complete_with_memory(
+        _provider: Any, messages: list[Any], **kwargs: Any
+    ) -> tuple[str, None]:
+        sys_text = messages[0].content
+        if sys_text.startswith("Summarize older turns"):
+            return "Earlier user discussed Iris project details.", None
+        if "query planning" in sys_text.lower():
+            seen_planner_prompts.append(" ".join(m.content for m in messages))
+            return (
+                json.dumps(
+                    {
+                        "intent": "factual",
+                        "strategy": "single",
+                        "standalone_query": "Where is Iris?",
+                    }
+                ),
+                None,
+            )
+        return await case.complete(messages, **kwargs)
+
+    from bson import ObjectId
+
+    from app.models.message import MessageDocument
+    from app.repositories.messages import MessageRepository
+
+    async def fake_memory_window(
+        _self: Any, conversation_id: str, user_id: str, after: str | None, before: str
+    ) -> list[MessageDocument]:
+        rows = [
+            d
+            for d in memory_db["messages"]._docs
+            if d["conversation_id"] == conversation_id
+            and d["user_id"] == user_id
+            and d["status"] == "completed"
+            and d["_id"] < ObjectId(before)
+            and (after is None or d["_id"] > ObjectId(after))
+        ]
+        rows.sort(key=lambda d: d["_id"])
+        return [MessageDocument.from_mongo(d) for d in rows[:64]]
+
+    monkeypatch.setattr(MessageRepository, "memory_window", fake_memory_window)
+    monkeypatch.setattr(GroqProvider, "complete_chat", complete_with_memory)
+    monkeypatch.setattr(GroqProvider, "stream_chat", case.generate)
+
+    long_note = " ".join(["history_token"] * 140)
+    for idx in range(3):
+        resp = await client.post(
+            f"/api/v1/conversations/{cid}/messages/stream",
+            headers=headers,
+            json={
+                "content": f"Turn {idx} {long_note}. Where is Iris?",
+                "client_message_id": f"m-{idx}",
+            },
+        )
+        assert resp.status_code == 200
+
+    # Verify MongoDB conversation summary & cursor advanced without exposing via API
+    conv_doc = await memory_db["conversations"].find_one({"_id": ObjectId(cid)})
+    assert conv_doc is not None
+    assert conv_doc.get("summary_version", 0) >= 1
+    assert conv_doc.get("summary_cursor") is not None
+    assert conv_doc.get("memory_summary") == "Earlier user discussed Iris project details."
+    # Recent messages remained verbatim in planner input alongside summary
+    assert any("Earlier user discussed Iris project details." in p for p in seen_planner_prompts)
+    assert any("Turn 1" in p for p in seen_planner_prompts)
+
+    for suffix in ("", "/messages"):
+        api_res = await client.get(f"/api/v1/conversations/{cid}{suffix}", headers=headers)
+        assert api_res.status_code == 200
+        assert "memory_summary" not in api_res.text
+        assert "summary_cursor" not in api_res.text
+        assert "Earlier user discussed Iris project details." not in api_res.text

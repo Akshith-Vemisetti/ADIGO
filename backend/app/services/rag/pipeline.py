@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import structlog
 
@@ -12,7 +12,7 @@ from app.services.embeddings.base import EmbeddingProvider
 from app.services.llm.base import LLMProvider
 from app.services.rag.candidates import RetrievedCandidate
 from app.services.rag.context_builder import BuiltContext, build_citation_context
-from app.services.rag.fusion import reciprocal_rank_fusion
+from app.services.rag.fusion import RankedRetrievalList, reciprocal_rank_fusion
 from app.services.rag.hybrid_retriever import HybridRetriever
 from app.services.rag.mmr import RelevanceSource, select_mmr
 from app.services.rag.query_planner import QueryPlan, QueryPlanner, extract_entity_tokens
@@ -82,11 +82,20 @@ class AdaptiveRetrievalPipeline:
         reranker: RerankerProvider | None,
         settings: Settings,
     ) -> None:
-        self._planner = query_planner
+        self.planner = query_planner
         self._retriever = hybrid_retriever
         self._embeddings = embedding_provider
         self._reranker = reranker
         self._settings = settings
+
+    async def completed_ids(
+        self, user_id: str, collection_id: str, selected: list[str]
+    ) -> set[str]:
+        return set(
+            await self._retriever.validate_scope(
+                user_id=user_id, collection_id=collection_id, selected_document_ids=selected
+            )
+        )
 
     async def execute(
         self,
@@ -99,14 +108,18 @@ class AdaptiveRetrievalPipeline:
         recent_history: list[MessageDocument],
         llm_provider: LLMProvider,
         request_id: str,
+        planned: QueryPlan | None = None,
+        rankings: list[RankedRetrievalList] | None = None,
+        corrections: tuple[str, ...] = (),
     ) -> AsyncIterator[PipelineStageEvent | PipelineOutcome]:
         """Run adaptive retrieval, yielding stage notifications followed by a final outcome."""
         total_t0 = time.perf_counter()
         degraded_flags: list[str] = []
 
         # 1. Query Planning & Intent Analysis
-        yield PipelineStageEvent(stage="understanding_question")
-        plan = await self._planner.plan(
+        if planned is None:
+            yield PipelineStageEvent(stage="understanding_question")
+        plan = planned or await self.planner.plan(
             original_question=original_question,
             recent_history=recent_history,
             llm_provider=llm_provider,
@@ -117,7 +130,7 @@ class AdaptiveRetrievalPipeline:
         if plan.used_fallback:
             degraded_flags.append("query_planning_fallback")
 
-        if plan.rewritten:
+        if plan.rewritten and not corrections:
             yield PipelineStageEvent(stage="rewriting_query")
 
         # 2. Conversational / No-retrieval short-circuit
@@ -153,8 +166,24 @@ class AdaptiveRetrievalPipeline:
             user_id=user_id,
             collection_id=collection_id,
             selected_document_ids=selected_document_ids,
-            plan=plan,
+            plan=replace(plan, strategy="multi_query", search_queries=corrections, sub_questions=())
+            if corrections
+            else plan,
         )
+        if rankings is not None:
+            allowed = set(search_out.searched_document_ids)
+            if corrections:
+                rankings[:] = [
+                    replace(row, hits=[h for h in row.hits if h.document_id in allowed])
+                    for row in rankings
+                ]
+                rankings.extend(
+                    replace(row, query_id="repair-" + row.query_id)
+                    for row in search_out.ranked_lists
+                )
+            else:
+                rankings[:] = search_out.ranked_lists
+            search_out = replace(search_out, ranked_lists=rankings)
         logger.info(
             "dense_retrieval_completed",
             request_id=request_id,
@@ -313,6 +342,20 @@ class AdaptiveRetrievalPipeline:
                 relevance_source=relevance_source,
                 balance_documents=balance_documents,
             )
+        if corrections and rankings and final_candidates:
+            # Retain the strongest original hit even if several repair lists agree.
+            original = reciprocal_rank_fusion(
+                [row for row in rankings if not row.query_id.startswith("repair-")],
+                rrf_k=self._settings.RRF_K,
+                top_k=1,
+            )
+            if original:
+                anchor = next(
+                    (c for c in scored_shortlist if c.chunk_id == original[0].chunk_id), None
+                )
+                if anchor and anchor not in final_candidates:
+                    final_candidates[-1] = anchor
+                    anchor.mmr_position = len(final_candidates)
         for rank_idx, cand in enumerate(final_candidates, start=1):
             cand.final_rank = rank_idx
         mmr_ms = round((time.perf_counter() - mmr_t0) * 1000, 2)

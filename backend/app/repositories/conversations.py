@@ -189,3 +189,23 @@ class ConversationRepository:
             {"user_id": user_id, "collection_id": collection_id}
         )
         return int(result.deleted_count)
+
+    async def advance_memory(
+        self, conversation: ConversationDocument, cursor: str, summary: str
+    ) -> None:
+        await self._collection.update_one(
+            {
+                "_id": parse_object_id(conversation.id),
+                "user_id": conversation.user_id,
+                "collection_id": conversation.collection_id,
+                "summary_cursor": conversation.summary_cursor,
+            },
+            {
+                "$set": {
+                    "memory_summary": summary,
+                    "summary_cursor": cursor,
+                    "summary_updated_at": datetime.now(UTC),
+                },
+                "$inc": {"summary_version": 1},
+            },
+        )
