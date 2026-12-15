@@ -53,6 +53,30 @@ interface StreamingDraft {
   provider: LLMProviderId;
   model: string;
   citations: CitationItem[];
+  degraded: boolean;
+}
+
+function stageLabel(stage: StreamStatusStage): string {
+  switch (stage) {
+    case 'understanding_question':
+      return 'Understanding your question…';
+    case 'rewriting_query':
+      return 'Rewriting the follow-up…';
+    case 'searching_documents':
+      return 'Searching semantic and keyword matches…';
+    case 'fusing_results':
+      return 'Combining evidence…';
+    case 'diversifying_results':
+      return 'Removing duplicate evidence…';
+    case 'reranking_evidence':
+      return 'Reranking the strongest sources…';
+    case 'generating_answer':
+    case 'generating':
+      return 'Generating the answer…';
+    case 'retrieving':
+    default:
+      return 'Searching documents…';
+  }
 }
 
 function makeClientMessageId(): string {
@@ -141,6 +165,7 @@ export function ChatPage() {
   const [questionInput, setQuestionInput] = useState('');
   const [streamingDraft, setStreamingDraft] = useState<StreamingDraft | null>(null);
   const [chatError, setChatError] = useState<{ code?: string; message: string } | null>(null);
+  const [retrievalNotice, setRetrievalNotice] = useState<string | null>(null);
   const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
 
@@ -157,6 +182,7 @@ export function ChatPage() {
   useEffect(() => {
     setActiveCitation(null);
     setChatError(null);
+    setRetrievalNotice(null);
   }, [conversationId]);
 
   // Abort active stream if unmounting
@@ -272,6 +298,7 @@ export function ChatPage() {
     }
 
     setChatError(null);
+    setRetrievalNotice(null);
     shouldStickToBottomRef.current = true;
 
     let targetConversation = activeConversation;
@@ -304,10 +331,11 @@ export function ChatPage() {
       clientMessageId,
       userContent: trimmed,
       assistantContent: '',
-      stage: 'retrieving',
+      stage: 'understanding_question',
       provider: targetConversation.provider,
       model: targetConversation.model,
       citations: [],
+      degraded: false,
     });
 
     try {
@@ -325,6 +353,7 @@ export function ChatPage() {
                     stage: statusPayload.stage,
                     provider: statusPayload.provider ?? prev.provider,
                     model: statusPayload.model ?? prev.model,
+                    degraded: Boolean(statusPayload.degraded) || prev.degraded,
                   }
                 : null,
             );
@@ -347,9 +376,15 @@ export function ChatPage() {
                     citations: donePayload.citations,
                     provider: donePayload.provider,
                     model: donePayload.model,
+                    degraded: Boolean(donePayload.degraded) || prev.degraded,
                   }
                 : null,
             );
+            if (donePayload.degraded) {
+              setRetrievalNotice(
+                'Local reranking was temporarily skipped; showing fused and diversified sources.',
+              );
+            }
           },
           onError: (errPayload) => {
             setChatError({
@@ -668,9 +703,7 @@ export function ChatPage() {
                             className="inline-flex items-center gap-1.5 text-xs text-primary"
                           >
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            {streamingDraft.stage === 'retrieving'
-                              ? 'Retrieving relevant passages...'
-                              : 'Generating grounded answer...'}
+                            {stageLabel(streamingDraft.stage)}
                           </span>
                         </div>
                         {streamingDraft.assistantContent ? (
@@ -687,6 +720,25 @@ export function ChatPage() {
               </>
             )}
           </div>
+
+          {retrievalNotice ? (
+            <div
+              role="status"
+              data-testid="degraded-retrieval-notice"
+              className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+            >
+              <span>{retrievalNotice}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setRetrievalNotice(null);
+                }}
+                className="font-medium underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : null}
 
           {/* Safe provider error / rate-limit alert */}
           {chatError ? (

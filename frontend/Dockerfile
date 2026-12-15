@@ -5,9 +5,9 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 
-COPY . .
+COPY --chown=node:node . .
 
-RUN chown -R node:node /app
+RUN chown node:node /app /app/node_modules
 USER node
 
 EXPOSE 5173

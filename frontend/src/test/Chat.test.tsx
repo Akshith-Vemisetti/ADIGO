@@ -89,7 +89,7 @@ let modelsStore: LLMModelInfo[] = [];
 let docsStore: DocumentItem[] = [];
 let conversationsStore: ConversationItem[] = [];
 let messagesStore: Record<string, ChatMessageItem[]> = {};
-let streamMode: 'success' | 'rate_limit' | 'slow_hang' = 'success';
+let streamMode: 'success' | 'rate_limit' | 'slow_hang' | 'phase5_stages_degraded' = 'success';
 let nextPatchErrorCode: string | null = null;
 
 function sseStreamFromFrames(
@@ -372,10 +372,114 @@ const server = setupServer(
       conv.message_count = messagesStore[convId].length;
     }
 
+    if (streamMode === 'phase5_stages_degraded') {
+      const encoder = new TextEncoder();
+      const stageFrames: Array<{ event: string; data: unknown }> = [
+        { event: 'status', data: { stage: 'understanding_question' } },
+        { event: 'status', data: { stage: 'rewriting_query' } },
+        { event: 'status', data: { stage: 'searching_documents' } },
+        { event: 'status', data: { stage: 'fusing_results' } },
+        { event: 'status', data: { stage: 'reranking_evidence' } },
+        { event: 'status', data: { stage: 'diversifying_results' } },
+        { event: 'status', data: { stage: 'generating_answer', provider, model } },
+        { event: 'token', data: { content: 'RRF and MMR selected diverse sources [1].' } },
+        {
+          event: 'done',
+          data: {
+            message_id: 'a-p5-1',
+            user_message_id: 'u-p5-1',
+            content: 'RRF and MMR selected diverse sources [1].',
+            provider,
+            model,
+            citations: [
+              {
+                citation_id: 1,
+                document_id: 'doc-pdf',
+                document_name: 'architecture.pdf',
+                chunk_id: 'chunk-pdf',
+                page_number: 4,
+                section: null,
+                excerpt: 'Qdrant stores 384-dimensional BGE dense vectors.',
+                file_type: 'pdf',
+                source_deleted: false,
+              },
+            ],
+            token_usage: { input_tokens: 40, output_tokens: 14, total_tokens: 54 },
+            latency_ms: 190,
+            insufficient_evidence: false,
+            degraded: true,
+          },
+        },
+      ];
+      messagesStore[convId] = [
+        ...(messagesStore[convId] ?? []),
+        {
+          id: 'u-p5-1',
+          conversation_id: convId,
+          role: 'user',
+          content: body.content,
+          status: 'completed',
+          provider: null,
+          model: null,
+          client_message_id: body.client_message_id,
+          citations: [],
+          token_usage: null,
+          latency_ms: null,
+          error_code: null,
+          created_at: '2026-12-15T10:01:00Z',
+          completed_at: '2026-12-15T10:01:00Z',
+        },
+        {
+          id: 'a-p5-1',
+          conversation_id: convId,
+          role: 'assistant',
+          content: 'RRF and MMR selected diverse sources [1].',
+          status: 'completed',
+          provider,
+          model,
+          client_message_id: null,
+          citations: [
+            {
+              citation_id: 1,
+              document_id: 'doc-pdf',
+              document_name: 'architecture.pdf',
+              chunk_id: 'chunk-pdf',
+              page_number: 4,
+              section: null,
+              excerpt: 'Qdrant stores 384-dimensional BGE dense vectors.',
+              file_type: 'pdf',
+              source_deleted: false,
+            },
+          ],
+          token_usage: { input_tokens: 40, output_tokens: 14, total_tokens: 54 },
+          latency_ms: 190,
+          error_code: null,
+          created_at: '2026-12-15T10:01:01Z',
+          completed_at: '2026-12-15T10:01:02Z',
+        },
+      ];
+      const stagedStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (const frame of stageFrames) {
+            const chunk = `event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`;
+            controller.enqueue(encoder.encode(chunk));
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          controller.close();
+        },
+      });
+      return new HttpResponse(stagedStream, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+
     return new HttpResponse(
       sseStreamFromFrames([
-        { event: 'status', data: { stage: 'retrieving' } },
-        { event: 'status', data: { stage: 'generating', provider, model } },
+        { event: 'status', data: { stage: 'understanding_question' } },
+        { event: 'status', data: { stage: 'searching_documents' } },
+        { event: 'status', data: { stage: 'fusing_results' } },
+        { event: 'status', data: { stage: 'diversifying_results' } },
+        { event: 'status', data: { stage: 'generating_answer', provider, model } },
         { event: 'token', data: { content: 'Provisional text [99] ' } },
         { event: 'citations', data: { citations } },
         {
@@ -648,6 +752,44 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     expect(await screen.findByTestId('chat-error-banner')).toHaveTextContent(
       'INVALID_MODEL_SELECTION',
     );
+  });
+
+  it('renders Phase 5 adaptive status stages, degraded notice, and keeps internal scores hidden', async () => {
+    const user = userEvent.setup();
+    streamMode = 'phase5_stages_degraded';
+    renderAt('/collections/col-1/chat/conv-1');
+
+    await screen.findByTestId('chat-question-input');
+    await user.type(screen.getByTestId('chat-question-input'), 'What else did it find?');
+    await user.click(screen.getByTestId('send-question-button'));
+
+    const expectedLabels = [
+      'Understanding your question…',
+      'Rewriting the follow-up…',
+      'Searching semantic and keyword matches…',
+      'Combining evidence…',
+      'Reranking the strongest sources…',
+      'Removing duplicate evidence…',
+      'Generating the answer…',
+    ];
+    for (const label of expectedLabels) {
+      await waitFor(
+        () => {
+          expect(screen.getByTestId('streaming-status-indicator')).toHaveTextContent(label);
+        },
+        { timeout: 2000 },
+      );
+    }
+
+    await waitFor(() => {
+      expect(screen.getByTestId('degraded-retrieval-notice')).toHaveTextContent(
+        'Local reranking was temporarily skipped',
+      );
+    });
+    expect(document.body.textContent).not.toMatch(/fused_score|reranker_score|standalone_query/);
+
+    await user.click(screen.getByRole('button', { name: /Dismiss/i }));
+    expect(screen.queryByTestId('degraded-retrieval-notice')).not.toBeInTheDocument();
   });
 
   it('disables chat composer when no completed documents exist in collection', async () => {

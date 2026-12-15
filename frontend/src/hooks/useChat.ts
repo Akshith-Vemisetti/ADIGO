@@ -50,6 +50,7 @@ export function useCollectionConversationsQuery(collectionId: string) {
 export function useConversationDetailQuery(conversationId: string) {
   return useQuery({
     queryKey: chatKeys.conversationDetail(conversationId),
+    gcTime: 0,
     queryFn: ({ signal }) => getConversation(conversationId, signal),
     enabled: Boolean(conversationId),
     retry: false,
@@ -59,6 +60,7 @@ export function useConversationDetailQuery(conversationId: string) {
 export function useConversationMessagesQuery(conversationId: string) {
   return useQuery({
     queryKey: chatKeys.messages(conversationId),
+    gcTime: 0,
     queryFn: ({ signal }) =>
       listConversationMessages(conversationId, { page: 1, pageSize: 100 }, signal),
     enabled: Boolean(conversationId),
@@ -109,8 +111,11 @@ export function useDeleteConversationMutation(collectionId: string) {
   return useMutation({
     mutationFn: (conversationId: string) => deleteConversation(conversationId),
     onSuccess: async (_, conversationId) => {
-      queryClient.removeQueries({ queryKey: chatKeys.conversationDetail(conversationId) });
-      queryClient.removeQueries({ queryKey: chatKeys.messages(conversationId) });
+      queryClient.removeQueries({
+        type: 'inactive',
+        queryKey: chatKeys.conversationDetail(conversationId),
+      });
+      queryClient.removeQueries({ type: 'inactive', queryKey: chatKeys.messages(conversationId) });
       await queryClient.invalidateQueries({
         queryKey: chatKeys.collectionConversations(collectionId),
       });

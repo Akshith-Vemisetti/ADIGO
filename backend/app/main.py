@@ -18,6 +18,7 @@ from app.db.qdrant import QdrantManager
 from app.db.redis import RedisManager
 from app.services.embeddings.fastembed_provider import FastEmbedProvider
 from app.services.queue import ArqIngestionQueue
+from app.services.reranking.fastembed_reranker import FastEmbedReranker
 from app.services.storage.local import LocalStorageBackend
 
 
@@ -72,6 +73,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             sparse_model_name=settings.SPARSE_EMBEDDING_MODEL,
             cache_dir=settings.FASTEMBED_CACHE_PATH,
         )
+        reranker = FastEmbedReranker(
+            model_name=settings.RERANKER_MODEL,
+            cache_dir=settings.FASTEMBED_CACHE_PATH,
+        )
 
         app.state.settings = settings
         app.state.mongodb = mongodb
@@ -80,6 +85,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         app.state.storage = storage
         app.state.ingestion_queue = ingestion_queue
         app.state.embedding_provider = embedding_provider
+        app.state.reranker = reranker
 
         await mongodb.connect()
         await qdrant.connect()
@@ -142,6 +148,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         dense_model_name=settings.DENSE_EMBEDDING_MODEL,
         dense_dimensions=settings.DENSE_EMBEDDING_DIMENSIONS,
         sparse_model_name=settings.SPARSE_EMBEDDING_MODEL,
+        cache_dir=settings.FASTEMBED_CACHE_PATH,
+    )
+    app.state.reranker = FastEmbedReranker(
+        model_name=settings.RERANKER_MODEL,
         cache_dir=settings.FASTEMBED_CACHE_PATH,
     )
 

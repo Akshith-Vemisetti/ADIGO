@@ -9,6 +9,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from app.core.config import Settings
 from app.models.conversation import LLMProviderId
+from app.models.message import TokenUsage
 from app.services.llm.base import (
     LLMProvider,
     LLMStreamChunk,
@@ -50,16 +51,42 @@ class GeminiProvider(LLMProvider):
     def is_configured(self) -> bool:
         return bool(self._api_key)
 
-    def _build_client(self) -> ChatGoogleGenerativeAI:
+    def _build_client(self, *, max_tokens_override: int | None = None) -> ChatGoogleGenerativeAI:
         # gemini-3.5-flash-lite uses fixed sampling defaults, so omit temperature cleanly
         # while enforcing output length and request timeout bounds.
         return ChatGoogleGenerativeAI(
             model=self._model_id,
             api_key=self._api_key,
-            max_tokens=self._settings.LLM_MAX_OUTPUT_TOKENS,
+            max_tokens=max_tokens_override or self._settings.LLM_MAX_OUTPUT_TOKENS,
             timeout=self._settings.LLM_TIMEOUT_SECONDS,
             max_retries=0,
         )
+
+    async def complete_chat(
+        self,
+        messages: list[BaseMessage],
+        *,
+        max_tokens: int | None = None,
+    ) -> tuple[str, TokenUsage | None]:
+        if not self.is_configured:
+            raise NormalizedLLMError(
+                code="PROVIDER_NOT_CONFIGURED",
+                message="Google Gemini is not configured on this server.",
+                status_code=503,
+            )
+        client = self._build_client(max_tokens_override=max_tokens)
+        try:
+            async with asyncio.timeout(self._settings.LLM_TIMEOUT_SECONDS):
+                response: Any = await client.ainvoke(messages)
+            text = extract_text_from_chunk_content(getattr(response, "content", ""))
+            usage = extract_token_usage(getattr(response, "usage_metadata", None))
+            return text, usage
+        except Exception as exc:
+            raise normalize_provider_exception(
+                exc,
+                provider_name=self.provider_name,
+                secret_values=(self._api_key,) if self._api_key else (),
+            ) from exc
 
     async def stream_chat(
         self,

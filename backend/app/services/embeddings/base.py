@@ -51,3 +51,8 @@ class EmbeddingProvider(ABC):
         """Generate a dense query vector for similarity retrieval."""
         dense_vectors, _ = await self.embed_documents([query])
         return dense_vectors[0]
+
+    async def embed_sparse_query(self, query: str) -> SparseVectorData:
+        """Generate a sparse lexical vector for BM25 keyword retrieval."""
+        _, sparse_vectors = await self.embed_documents([query])
+        return sparse_vectors[0]

@@ -27,7 +27,11 @@ from app.services.documents import DocumentService
 from app.services.embeddings.base import EmbeddingProvider
 from app.services.llm.factory import LLMProviderFactory
 from app.services.queue import IngestionQueue
+from app.services.rag.hybrid_retriever import HybridRetriever
+from app.services.rag.pipeline import AdaptiveRetrievalPipeline
+from app.services.rag.query_planner import QueryPlanner
 from app.services.rag.retriever import DenseRetriever
+from app.services.reranking.base import RerankerProvider
 from app.services.storage.base import StorageBackend
 from app.services.vector_store.qdrant_store import QdrantVectorStore
 
@@ -58,6 +62,11 @@ def get_ingestion_queue(request: Request) -> IngestionQueue:
 def get_embedding_provider(request: Request) -> EmbeddingProvider:
     """Return the shared EmbeddingProvider stored on FastAPI app.state."""
     return request.app.state.embedding_provider  # type: ignore[no-any-return]
+
+
+def get_reranker_provider(request: Request) -> RerankerProvider | None:
+    """Return the shared RerankerProvider stored on FastAPI app.state."""
+    return getattr(request.app.state, "reranker", None)
 
 
 def get_vector_store(
@@ -199,14 +208,28 @@ def get_chat_service(
     conversation_repo: ConversationRepository = Depends(get_conversation_repository),
     message_repo: MessageRepository = Depends(get_message_repository),
     embedding_provider: EmbeddingProvider = Depends(get_embedding_provider),
+    reranker: RerankerProvider | None = Depends(get_reranker_provider),
     vector_store: QdrantVectorStore = Depends(get_vector_store),
     settings: Settings = Depends(get_app_settings),
 ) -> ChatService:
-    """Provide ChatService instance."""
+    """Provide ChatService wired with Phase 5 adaptive retrieval & local reranker."""
     retriever = DenseRetriever(
         document_repo=document_repo,
         embedding_provider=embedding_provider,
         vector_store=vector_store,
+        settings=settings,
+    )
+    hybrid_retriever = HybridRetriever(
+        document_repo=document_repo,
+        embedding_provider=embedding_provider,
+        vector_store=vector_store,
+        settings=settings,
+    )
+    adaptive_pipeline = AdaptiveRetrievalPipeline(
+        query_planner=QueryPlanner(settings),
+        hybrid_retriever=hybrid_retriever,
+        embedding_provider=embedding_provider,
+        reranker=reranker,
         settings=settings,
     )
     llm_factory = LLMProviderFactory(settings)
@@ -217,6 +240,8 @@ def get_chat_service(
         embedding_provider=embedding_provider,
         llm_factory=llm_factory,
         settings=settings,
+        adaptive_pipeline=adaptive_pipeline,
+        reranker=reranker,
     )
 
 

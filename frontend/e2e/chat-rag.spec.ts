@@ -3,8 +3,8 @@ import { expect, test } from '@playwright/test';
 const API_ORIGIN = 'http://localhost:8000';
 const IS_LIVE_LLM = process.env.RUN_LIVE_LLM_TESTS === 'true';
 
-test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
-  test('full flow: ingest doc -> chat (Groq default -> Gemini switch) -> citations -> reload -> stop -> delete -> logout', async ({
+test.describe('ADIGO Phase 5 Adaptive Retrieval & Grounded RAG Chat E2E', () => {
+  test('full flow: multi-doc ingest -> factual + follow-up + comparative chat (Groq -> Gemini) -> citations -> reload -> delete -> logout', async ({
     page,
   }) => {
     test.setTimeout(180_000);
@@ -13,9 +13,21 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
     const password = 'chat-strong-password-123';
     const fullName = 'Chat E2E Researcher';
     const collectionName = `RAG Corpus ${suffix}`;
-    const filename = `architecture-${suffix}.md`;
+    const filename1 = `architecture-${suffix}.md`;
+    const filename2 = `worker-notes-${suffix}.txt`;
 
     // 1. Register & login
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+    const consoleErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && !msg.text().includes('401 (Unauthorized)')) {
+        consoleErrors.push(msg.text());
+      }
+    });
+
     await page.goto('/register');
     await page.getByLabel(/full name/i).fill(fullName);
     await page.getByLabel(/email/i).fill(email);
@@ -28,8 +40,10 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
     await page.getByLabel(/^password$/i).fill(password);
     await page.getByRole('button', { name: /^sign in$/i }).click();
     await expect(page.getByText(`Welcome back, ${fullName}`)).toBeVisible();
+    await expect(page.getByText('Phase 5 Build')).toBeVisible();
+    await expect(page.getByText('Adaptive Hybrid Retrieval')).toBeVisible();
 
-    // 2. Create collection & upload a Markdown document
+    // 2. Create collection & upload two complementary documents (Markdown + TXT)
     await page.getByRole('button', { name: /new collection/i }).click();
     await page.getByLabel(/^name$/i).fill(collectionName);
     await page.getByRole('button', { name: /^create collection$/i }).click();
@@ -43,22 +57,37 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
     );
     await page.getByTestId('document-file-input').setInputFiles([
       {
-        name: filename,
+        name: filename1,
         mimeType: 'text/markdown',
         buffer: Buffer.from(
           `# ADIGO Grounded Retrieval (${suffix})\n\n` +
             'ADIGO uses BAAI/bge-small-en-v1.5 dense vectors stored in Qdrant with 384 dimensions.\n\n' +
-            '## Database Layer\n\n' +
-            'ADIGO stores users, collections, conversations, and citations in MongoDB.\n',
+            '## Hybrid Fusion & Reranking\n\n' +
+            'Reciprocal Rank Fusion combines dense vectors and Qdrant/bm25 lexical search before local Xenova MiniLM reranking.\n',
+        ),
+      },
+      {
+        name: filename2,
+        mimeType: 'text/plain',
+        buffer: Buffer.from(
+          `ADIGO Worker & Storage Notes (${suffix})\n\n` +
+            'MongoDB stores users, collections, conversations, and citation metadata.\n' +
+            'ARQ background workers process uploaded documents via Redis queues.\n',
         ),
       },
     ]);
     const uploadRes = await uploadPromise;
     expect(uploadRes.status()).toBe(202);
-    const docId = ((await uploadRes.json()) as { accepted: Array<{ id: string }> }).accepted[0].id;
+    const accepted = ((await uploadRes.json()) as { accepted: Array<{ id: string }> }).accepted;
+    const docId1 = accepted[0].id;
+    const docId2 = accepted[1].id;
 
-    const row = page.getByTestId(`document-row-${docId}`);
-    await expect(row).toContainText('Completed', { timeout: 120_000 });
+    await expect(page.getByTestId(`document-row-${docId1}`)).toContainText('Completed', {
+      timeout: 120_000,
+    });
+    await expect(page.getByTestId(`document-row-${docId2}`)).toContainText('Completed', {
+      timeout: 120_000,
+    });
 
     // For routine E2E runs without consuming free-tier API quota, mock only /messages/stream & /messages replay
     const mockedMessages: Array<Record<string, unknown>> = [];
@@ -73,25 +102,73 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
           client_message_id: string;
         };
 
-        const isSecond = body.content.toLowerCase().includes('mongodb');
-        const provider = isSecond ? 'gemini' : 'groq';
-        const model = isSecond ? 'gemini-3.5-flash-lite' : 'openai/gpt-oss-120b';
-        const answer = isSecond
-          ? 'Conversations and citations are stored in MongoDB [1].'
-          : 'ADIGO indexes 384-dimensional BGE dense vectors in Qdrant [1].';
-        const citation = {
-          citation_id: 1,
-          document_id: docId,
-          document_name: filename,
-          chunk_id: `chunk-${docId}-0`,
-          page_number: null,
-          section: isSecond ? 'Database Layer' : `ADIGO Grounded Retrieval (${suffix})`,
-          excerpt: isSecond
-            ? 'ADIGO stores users, collections, conversations, and citations in MongoDB.'
-            : 'ADIGO uses BAAI/bge-small-en-v1.5 dense vectors stored in Qdrant with 384 dimensions.',
-          file_type: 'md',
-          source_deleted: false,
-        };
+        const qLower = body.content.toLowerCase();
+        const isComparative = qLower.includes('compare') || qLower.includes('mongodb');
+        const isFollowup = qLower.includes('what reranker') || qLower.includes('it use');
+        const provider = isComparative ? 'gemini' : 'groq';
+        const model = isComparative ? 'gemini-3.5-flash-lite' : 'openai/gpt-oss-120b';
+
+        let answer = 'ADIGO indexes 384-dimensional BGE dense vectors in Qdrant [1].';
+        let citations: Array<Record<string, unknown>> = [
+          {
+            citation_id: 1,
+            document_id: docId1,
+            document_name: filename1,
+            chunk_id: `chunk-${docId1}-0`,
+            page_number: null,
+            section: `ADIGO Grounded Retrieval (${suffix})`,
+            excerpt:
+              'ADIGO uses BAAI/bge-small-en-v1.5 dense vectors stored in Qdrant with 384 dimensions.',
+            file_type: 'md',
+            source_deleted: false,
+          },
+        ];
+
+        if (isFollowup) {
+          answer = 'After RRF fusion, it uses the local Xenova MiniLM cross-encoder reranker [1].';
+          citations = [
+            {
+              citation_id: 1,
+              document_id: docId1,
+              document_name: filename1,
+              chunk_id: `chunk-${docId1}-1`,
+              page_number: null,
+              section: 'Hybrid Fusion & Reranking',
+              excerpt:
+                'Reciprocal Rank Fusion combines dense vectors and Qdrant/bm25 lexical search before local Xenova MiniLM reranking.',
+              file_type: 'md',
+              source_deleted: false,
+            },
+          ];
+        } else if (isComparative) {
+          answer =
+            'Qdrant holds dense and BM25 vectors [1], while MongoDB stores conversations and citations [2].';
+          citations = [
+            {
+              citation_id: 1,
+              document_id: docId1,
+              document_name: filename1,
+              chunk_id: `chunk-${docId1}-1`,
+              page_number: null,
+              section: 'Hybrid Fusion & Reranking',
+              excerpt:
+                'Reciprocal Rank Fusion combines dense vectors and Qdrant/bm25 lexical search before local Xenova MiniLM reranking.',
+              file_type: 'md',
+              source_deleted: false,
+            },
+            {
+              citation_id: 2,
+              document_id: docId2,
+              document_name: filename2,
+              chunk_id: `chunk-${docId2}-0`,
+              page_number: null,
+              section: null,
+              excerpt: 'MongoDB stores users, collections, conversations, and citation metadata.',
+              file_type: 'txt',
+              source_deleted: false,
+            },
+          ];
+        }
 
         mockedMessages.push(
           {
@@ -119,7 +196,7 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
             provider,
             model,
             client_message_id: null,
-            citations: [citation],
+            citations,
             token_usage: { input_tokens: 40, output_tokens: 15, total_tokens: 55 },
             latency_ms: 150,
             error_code: null,
@@ -128,21 +205,32 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
           },
         );
 
+        const stageFrames = [
+          `event: status\ndata: ${JSON.stringify({ stage: 'understanding_question' })}\n\n`,
+          ...(isFollowup
+            ? [`event: status\ndata: ${JSON.stringify({ stage: 'rewriting_query' })}\n\n`]
+            : []),
+          `event: status\ndata: ${JSON.stringify({ stage: 'searching_documents' })}\n\n`,
+          `event: status\ndata: ${JSON.stringify({ stage: 'fusing_results' })}\n\n`,
+          `event: status\ndata: ${JSON.stringify({ stage: 'diversifying_results' })}\n\n`,
+          `event: status\ndata: ${JSON.stringify({ stage: 'generating_answer', provider, model })}\n\n`,
+        ].join('');
+
         const sseBody =
-          `event: status\ndata: ${JSON.stringify({ stage: 'retrieving' })}\n\n` +
-          `event: status\ndata: ${JSON.stringify({ stage: 'generating', provider, model })}\n\n` +
+          stageFrames +
           `event: token\ndata: ${JSON.stringify({ content: answer })}\n\n` +
-          `event: citations\ndata: ${JSON.stringify({ citations: [citation] })}\n\n` +
+          `event: citations\ndata: ${JSON.stringify({ citations })}\n\n` +
           `event: done\ndata: ${JSON.stringify({
             message_id: `a-${String(mockedMessages.length)}`,
             user_message_id: `u-${String(mockedMessages.length - 1)}`,
             content: answer,
             provider,
             model,
-            citations: [citation],
+            citations,
             token_usage: { input_tokens: 40, output_tokens: 15, total_tokens: 55 },
             latency_ms: 150,
             insufficient_evidence: false,
+            degraded: false,
           })}\n\n`;
 
         await route.fulfill({
@@ -189,26 +277,38 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
     // Open citation badge [1]
     await page.getByTestId('citation-badge-1').first().click();
     await expect(page.getByTestId('citation-source-panel')).toBeVisible();
-    await expect(page.getByTestId('citation-source-panel')).toContainText(filename);
+    await expect(page.getByTestId('citation-source-panel')).toContainText(filename1);
     await expect(page.getByTestId('citation-section-badge')).toBeVisible();
 
-    // 5. Switch conversation model to Gemini and ask follow-up question
+    // 4b. Follow-up question with Groq preserving original wording
+    await page.getByTestId('chat-question-input').fill('What reranker does it use after fusion?');
+    await page.getByTestId('send-question-button').click();
+    await expect(page.getByText(/Xenova MiniLM/i).first()).toBeVisible({ timeout: 30_000 });
+
+    // 5. Switch conversation model to Gemini and ask comparative multi-doc question
     await modelSelect.selectOption('gemini:gemini-3.5-flash-lite');
     await expect(modelSelect).toHaveValue('gemini:gemini-3.5-flash-lite');
 
     await page
       .getByTestId('chat-question-input')
-      .fill('Where does ADIGO store conversations and MongoDB metadata?');
+      .fill('Compare how Qdrant and MongoDB roles differ across these notes.');
     await page.getByTestId('send-question-button').click();
-    await expect(page.getByText(/MongoDB/i).first()).toBeVisible({ timeout: 30_000 });
-
     // Confirm both Groq and Gemini metadata badges appear on their respective assistant messages
     await expect(
       page.getByTestId('assistant-model-badge').filter({ hasText: 'GPT-OSS 120B' }),
-    ).toBeVisible();
+    ).toHaveCount(2, { timeout: 30_000 });
     await expect(
       page.getByTestId('assistant-model-badge').filter({ hasText: 'Gemini 3.5 Flash-Lite' }),
-    ).toBeVisible();
+    ).toHaveCount(1, { timeout: 30_000 });
+    await expect(
+      page.locator('[data-testid^="source-chip-"]').filter({ hasText: filename2 }).first(),
+    ).toBeVisible({ timeout: 30_000 });
+    await page
+      .locator('[data-testid^="source-chip-"]')
+      .filter({ hasText: filename2 })
+      .first()
+      .click();
+    await expect(page.getByTestId('citation-source-panel')).toContainText(filename2);
 
     // 6. Reload browser -> confirm session & persisted messages remain
     await page.reload();
@@ -232,5 +332,7 @@ test.describe('ADIGO Phase 4 Grounded RAG Chat E2E', () => {
 
     await page.getByRole('button', { name: /sign out|logout/i }).click();
     await expect(page).toHaveURL('/login');
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
   });
 });

@@ -334,13 +334,27 @@ class TestStreamingRAGAndPersistence:
         from app.services.llm.gemini_provider import GeminiProvider
         from app.services.llm.groq_provider import GroqProvider
 
+        async def fake_complete_chat(
+            _self: object, _messages: object, *, max_tokens: int | None = None
+        ) -> tuple[str, None]:
+            return (
+                '{"intent":"factual","standalone_query":"How are chunks stored in ADIGO?",'
+                '"strategy":"single","search_queries":["How are chunks stored in ADIGO?"],'
+                '"sub_questions":[]}',
+                None,
+            )
+
+        monkeypatch.setattr(GroqProvider, "complete_chat", fake_complete_chat)
+        monkeypatch.setattr(GeminiProvider, "complete_chat", fake_complete_chat)
         monkeypatch.setattr(
-            GroqProvider, "_build_client", lambda self: SimpleNamespace(astream=fake_groq_astream)
+            GroqProvider,
+            "_build_client",
+            lambda self, **_kwargs: SimpleNamespace(astream=fake_groq_astream),
         )
         monkeypatch.setattr(
             GeminiProvider,
             "_build_client",
-            lambda self: SimpleNamespace(astream=fake_gemini_astream),
+            lambda self, **_kwargs: SimpleNamespace(astream=fake_gemini_astream),
         )
 
         conv_resp = await client.post(
@@ -361,7 +375,26 @@ class TestStreamingRAGAndPersistence:
         assert stream_resp.headers["content-type"].startswith("text/event-stream")
         frames = _parse_sse_frames(stream_resp.text)
         event_names = [name for name, _ in frames]
-        assert event_names == ["status", "sources", "status", "token", "token", "citations", "done"]
+        assert event_names == [
+            "status",
+            "status",
+            "status",
+            "status",
+            "sources",
+            "status",
+            "token",
+            "token",
+            "citations",
+            "done",
+        ]
+        status_stages = [payload["stage"] for name, payload in frames if name == "status"]
+        assert status_stages == [
+            "understanding_question",
+            "searching_documents",
+            "fusing_results",
+            "diversifying_results",
+            "generating_answer",
+        ]
         done_payload = frames[-1][1]
         assert done_payload["provider"] == "groq"
         assert done_payload["model"] == "openai/gpt-oss-120b"
@@ -480,6 +513,17 @@ class TestStreamingRAGAndPersistence:
 
         from app.services.llm.groq_provider import GroqProvider
 
+        async def fake_planner_complete(
+            _self: object, _messages: object, *, max_tokens: int | None = None
+        ) -> tuple[str, None]:
+            return (
+                '{"intent":"factual","standalone_query":"What is the secret password?",'
+                '"strategy":"single","search_queries":["What is the secret password?"],'
+                '"sub_questions":[]}',
+                None,
+            )
+
+        monkeypatch.setattr(GroqProvider, "complete_chat", fake_planner_complete)
         monkeypatch.setattr(GroqProvider, "stream_chat", fail_if_called)
 
         resp_insuff = await client.post(
@@ -548,7 +592,9 @@ class TestStreamingRAGAndPersistence:
 
         from app.services.llm.gemini_provider import GeminiProvider
 
+        monkeypatch.setattr(GroqProvider, "complete_chat", fake_planner_complete)
         monkeypatch.setattr(GroqProvider, "stream_chat", raise_rate_limit)
+        monkeypatch.setattr(GeminiProvider, "complete_chat", fail_if_gemini_called)
         monkeypatch.setattr(GeminiProvider, "stream_chat", fail_if_gemini_called)
 
         resp_rl = await client.post(
@@ -698,6 +744,17 @@ class TestStreamingRAGAndPersistence:
             yield LLMStreamChunk(text_delta="First chunk ")
             yield LLMStreamChunk(text_delta="Second chunk")
 
+        async def fake_cancel_planner(
+            _self: object, _messages: object, *, max_tokens: int | None = None
+        ) -> tuple[str, None]:
+            return (
+                '{"intent":"factual","standalone_query":"Explain sample",'
+                '"strategy":"single","search_queries":["Explain sample"],'
+                '"sub_questions":[]}',
+                None,
+            )
+
+        monkeypatch.setattr(GroqProvider, "complete_chat", fake_cancel_planner)
         monkeypatch.setattr(GroqProvider, "stream_chat", slow_stream)
 
         db = app_instance.state.mongodb.get_database()

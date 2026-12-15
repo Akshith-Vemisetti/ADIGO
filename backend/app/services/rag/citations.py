@@ -1,9 +1,10 @@
 """Server-side citation parsing, invalid marker removal, and metadata construction."""
 
 import re
+from collections.abc import Mapping
 
 from app.models.message import PersistedCitation
-from app.services.vector_store.qdrant_store import DenseSearchHit
+from app.services.rag.context_builder import ContextSourceChunk
 
 _THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FULLWIDTH_CITATION_PATTERN = re.compile(r"【\s*(\d+(?:\s*[,，]\s*\d+)*)\s*】")
@@ -20,7 +21,7 @@ def sanitize_visible_answer(text: str) -> str:
 
 def validate_and_extract_citations(
     raw_answer: str,
-    source_map: dict[int, DenseSearchHit],
+    source_map: Mapping[int, ContextSourceChunk],
 ) -> tuple[str, list[PersistedCitation]]:
     """Validate inline [n] markers against server source_map and build persisted citations."""
     cleaned = sanitize_visible_answer(raw_answer)
@@ -64,6 +65,11 @@ def validate_and_extract_citations(
     citations: list[PersistedCitation] = []
     for cid in valid_ids_in_order:
         hit = source_map[cid]
+        raw_score = getattr(hit, "score", None)
+        if raw_score is None:
+            raw_score = getattr(hit, "reranker_score", None)
+        if raw_score is None:
+            raw_score = getattr(hit, "fused_score", None)
         citations.append(
             PersistedCitation(
                 citation_id=cid,
@@ -75,7 +81,7 @@ def validate_and_extract_citations(
                 excerpt=hit.text,
                 file_type=hit.file_type,
                 source_deleted=False,
-                score=round(hit.score, 4),
+                score=round(float(raw_score), 4) if isinstance(raw_score, (int, float)) else None,
             )
         )
 

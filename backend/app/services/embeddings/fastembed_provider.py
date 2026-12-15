@@ -68,8 +68,7 @@ class FastEmbedProvider(EmbeddingProvider):
             )
         return self._dense_model
 
-    def _ensure_models_loaded(self) -> tuple[TextEmbedding, SparseTextEmbedding]:
-        dense_model = self._ensure_dense_model_loaded()
+    def _ensure_sparse_model_loaded(self) -> SparseTextEmbedding:
         if self._sparse_model is None:
             logger.info(
                 "loading_fastembed_sparse_model",
@@ -80,7 +79,12 @@ class FastEmbedProvider(EmbeddingProvider):
                 model_name=self._sparse_model_name,
                 cache_dir=self._cache_dir,
             )
-        return dense_model, self._sparse_model
+        return self._sparse_model
+
+    def _ensure_models_loaded(self) -> tuple[TextEmbedding, SparseTextEmbedding]:
+        dense_model = self._ensure_dense_model_loaded()
+        sparse_model = self._ensure_sparse_model_loaded()
+        return dense_model, sparse_model
 
     def get_token_counter(self) -> TokenCounter:
         """Return the BGE HuggingFace tokenizer bundled with the loaded FastEmbed model."""
@@ -156,6 +160,19 @@ class FastEmbedProvider(EmbeddingProvider):
         dense_model = self._ensure_dense_model_loaded()
         embeddings = list(dense_model.query_embed(query))
         return [float(x) for x in embeddings[0].tolist()]
+
+    def _embed_sparse_query_sync(self, query: str) -> SparseVectorData:
+        sparse_model = self._ensure_sparse_model_loaded()
+        embeddings = list(sparse_model.query_embed(query))
+        emb = embeddings[0]
+        return SparseVectorData(
+            indices=[int(i) for i in emb.indices.tolist()],
+            values=[float(v) for v in emb.values.tolist()],
+        )
+
+    async def embed_sparse_query(self, query: str) -> SparseVectorData:
+        """Generate a sparse lexical query vector using the local BM25 model."""
+        return await asyncio.to_thread(self._embed_sparse_query_sync, query)
 
     async def embed_query(self, query: str) -> list[float]:
         """Generate a dense query vector using only the local BGE dense model."""

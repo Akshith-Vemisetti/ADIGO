@@ -34,6 +34,25 @@ class RetrievalMetadata(BaseModel):
     selected_count: int = 0
     insufficient_evidence: bool = False
     selected_document_ids: list[str] = Field(default_factory=list)
+    intent: str | None = None
+    strategy: str | None = None
+    standalone_query: str | None = None
+    generated_query_count: int = 0
+    sub_question_count: int = 0
+    dense_candidate_count: int = 0
+    sparse_candidate_count: int = 0
+    fused_candidate_count: int = 0
+    mmr_candidate_count: int = 0
+    reranked_candidate_count: int = 0
+    final_context_count: int = 0
+    planning_latency_ms: float | None = None
+    dense_retrieval_latency_ms: float | None = None
+    sparse_retrieval_latency_ms: float | None = None
+    fusion_latency_ms: float | None = None
+    mmr_latency_ms: float | None = None
+    reranking_latency_ms: float | None = None
+    total_retrieval_latency_ms: float | None = None
+    degraded_flags: list[str] = Field(default_factory=list)
 
 
 class TokenUsage(BaseModel):

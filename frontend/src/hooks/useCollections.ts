@@ -32,6 +32,7 @@ export function useCollectionsQuery(params: CollectionListParams) {
 export function useCollectionDetailQuery(collectionId: string) {
   return useQuery({
     queryKey: collectionKeys.detail(collectionId),
+    gcTime: 0,
     queryFn: ({ signal }) => getCollection(collectionId, signal),
     enabled: Boolean(collectionId),
     retry: false,
@@ -70,7 +71,10 @@ export function useDeleteCollectionMutation() {
   return useMutation({
     mutationFn: (collectionId: string) => deleteCollection(collectionId),
     onSuccess: async (_, collectionId) => {
-      queryClient.removeQueries({ queryKey: collectionKeys.detail(collectionId) });
+      queryClient.removeQueries({
+        type: 'inactive',
+        queryKey: collectionKeys.detail(collectionId),
+      });
       await queryClient.invalidateQueries({ queryKey: collectionKeys.lists() });
     },
   });

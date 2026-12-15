@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings
 from app.main import create_app
+from app.services.embeddings.base import SparseVectorData
 from app.services.ingestion.chunker import OfflineFallbackTokenCounter
 from app.services.storage.local import LocalStorageBackend
 from tests.fakes import InMemoryDatabase
@@ -97,8 +98,23 @@ def app_instance(
 
     mock_embedder = MagicMock()
     mock_embedder.embed_query = AsyncMock(return_value=[0.01] * 384)
+    mock_embedder.embed_sparse_query = AsyncMock(
+        return_value=SparseVectorData(indices=[1, 2], values=[1.0, 0.5])
+    )
     mock_embedder.get_token_counter = MagicMock(return_value=OfflineFallbackTokenCounter())
     app.state.embedding_provider = mock_embedder
+
+    async def _passthrough_rerank(
+        *, query: str, candidates: list[object], top_n: int, batch_size: int = 8
+    ) -> list[object]:
+        del query, batch_size
+        return list(candidates)[:top_n]
+
+    mock_reranker = MagicMock()
+    mock_reranker.provider_name = "fastembed"
+    mock_reranker.model_name = "Xenova/ms-marco-MiniLM-L-6-v2"
+    mock_reranker.rerank = AsyncMock(side_effect=_passthrough_rerank)
+    app.state.reranker = mock_reranker
 
     return app
 

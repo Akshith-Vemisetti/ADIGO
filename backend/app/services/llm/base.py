@@ -93,3 +93,20 @@ class LLMProvider(ABC):
         cancel_event: asyncio.Event | None = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         """Stream normalized text deltas and optional token usage for the prompt messages."""
+
+    async def complete_chat(
+        self,
+        messages: list[BaseMessage],
+        *,
+        max_tokens: int | None = None,
+    ) -> tuple[str, TokenUsage | None]:
+        """Collect a complete bounded response using stream_chat by default."""
+        del max_tokens
+        parts: list[str] = []
+        latest_usage: TokenUsage | None = None
+        async for chunk in self.stream_chat(messages):
+            if chunk.text_delta:
+                parts.append(chunk.text_delta)
+            if chunk.token_usage is not None:
+                latest_usage = chunk.token_usage
+        return "".join(parts), latest_usage

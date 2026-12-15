@@ -107,12 +107,24 @@ test.describe('ADIGO Live Docker Document Upload & Ingestion', () => {
     expect(qdrantScrollJson.result.points[0]?.payload.source_name).toBe(filename);
 
     // 6. Trigger Reprocess and verify it returns to Completed
+    const reprocessPromise = page.waitForResponse(
+      (res) => res.url().includes('/reprocess') && res.request().method() === 'POST',
+    );
     await page.getByRole('button', { name: `Reprocess ${filename}` }).click();
+    const reprocessRes = await reprocessPromise;
+    expect([200, 202]).toContain(reprocessRes.status());
+    await expect(row)
+      .not.toContainText('Completed', { timeout: 10_000 })
+      .catch(() => undefined);
     await expect(row).toContainText('Completed', { timeout: 60_000 });
 
     // 7. Delete document and verify Qdrant points are cleaned up
+    const deletePromise = page.waitForResponse(
+      (res) => res.url().includes(`/documents/${docId}`) && res.request().method() === 'DELETE',
+    );
     await page.getByRole('button', { name: `Delete ${filename}` }).click();
     await page.getByRole('button', { name: /^delete document$/i }).click();
+    expect((await deletePromise).status()).toBe(204);
     await expect(row).not.toBeVisible();
 
     const qdrantAfterDelete = await page.request.post(

@@ -12,7 +12,7 @@ from fastapi import Request, status
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.models.conversation import ConversationDocument
-from app.models.message import MessageDocument, RetrievalMetadata, TokenUsage
+from app.models.message import MessageDocument, TokenUsage
 from app.repositories.conversations import ConversationRepository
 from app.repositories.messages import DuplicateClientMessageError, MessageRepository
 from app.schemas.message import CitationResponse, StreamMessageRequest, TokenUsageResponse
@@ -22,13 +22,21 @@ from app.services.llm.base import LLMProvider
 from app.services.llm.errors import NormalizedLLMError, normalize_provider_exception
 from app.services.llm.factory import LLMProviderFactory
 from app.services.rag.citations import sanitize_visible_answer, validate_and_extract_citations
-from app.services.rag.context_builder import build_citation_context
+from app.services.rag.hybrid_retriever import HybridRetriever
+from app.services.rag.pipeline import (
+    AdaptiveRetrievalPipeline,
+    PipelineOutcome,
+    PipelineStageEvent,
+)
 from app.services.rag.prompts import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
+    build_conversational_messages,
     build_rag_messages,
     select_bounded_history,
 )
+from app.services.rag.query_planner import QueryPlanner
 from app.services.rag.retriever import DenseRetriever
+from app.services.reranking.base import RerankerProvider
 
 logger = structlog.get_logger("app.services.chat")
 
@@ -63,6 +71,8 @@ class ChatService:
         embedding_provider: EmbeddingProvider,
         llm_factory: LLMProviderFactory,
         settings: Settings,
+        adaptive_pipeline: AdaptiveRetrievalPipeline | None = None,
+        reranker: RerankerProvider | None = None,
     ) -> None:
         self._conversations = conversation_repo
         self._messages = message_repo
@@ -70,6 +80,22 @@ class ChatService:
         self._embeddings = embedding_provider
         self._llm_factory = llm_factory
         self._settings = settings
+        if adaptive_pipeline is not None:
+            self._pipeline = adaptive_pipeline
+        else:
+            hybrid = HybridRetriever(
+                document_repo=retriever._documents,
+                embedding_provider=embedding_provider,
+                vector_store=retriever._vector_store,
+                settings=settings,
+            )
+            self._pipeline = AdaptiveRetrievalPipeline(
+                query_planner=QueryPlanner(settings),
+                hybrid_retriever=hybrid,
+                embedding_provider=embedding_provider,
+                reranker=reranker,
+                settings=settings,
+            )
 
     async def prepare_stream(
         self,
@@ -167,42 +193,78 @@ class ChatService:
             new_title=new_title,
         )
 
-        # Stage 1: Basic dense retrieval
-        yield format_sse_event("status", {"stage": "retrieving"})
-        logger.info(
-            "retrieval_started",
-            request_id=request_id,
-            user_id=user_id,
-            collection_id=conversation.collection_id,
+        # Load bounded recent history BEFORE inserting assistant placeholder
+        token_counter = self._embeddings.get_token_counter()
+        recent_completed = await self._messages.list_recent_completed_window(
             conversation_id=conversation.id,
-            selected_document_count=len(conversation.selected_document_ids),
+            user_id=user_id,
+            limit=self._settings.CHAT_HISTORY_MAX_MESSAGES + 1,
+        )
+        prior_turns = [msg for msg in recent_completed if msg.id != user_msg.id]
+        bounded_history = select_bounded_history(
+            prior_turns,
+            max_messages=self._settings.CHAT_HISTORY_MAX_MESSAGES,
+            max_tokens=self._settings.CHAT_HISTORY_MAX_TOKENS,
+            token_counter=token_counter,
         )
 
-        retrieval = await self._retriever.retrieve(
-            user_id=user_id,
-            collection_id=conversation.collection_id,
-            query=payload.content,
-            selected_document_ids=conversation.selected_document_ids,
-        )
-        logger.info(
-            "retrieval_completed",
-            request_id=request_id,
-            user_id=user_id,
-            collection_id=conversation.collection_id,
-            conversation_id=conversation.id,
-            retrieved_chunk_count=len(retrieval.hits),
-            has_completed_documents=retrieval.has_completed_documents,
-        )
-
-        # If no evidence is retrieved, skip LLM call cleanly and persist insufficient-evidence reply
-        if not retrieval.hits:
+        # Stage 1: Phase 5 Adaptive Retrieval Pipeline
+        pipeline_outcome: PipelineOutcome | None = None
+        try:
+            async for item in self._pipeline.execute(
+                user_id=user_id,
+                collection_id=conversation.collection_id,
+                conversation_id=conversation.id,
+                selected_document_ids=conversation.selected_document_ids,
+                original_question=payload.content,
+                recent_history=bounded_history,
+                llm_provider=llm_provider,
+                request_id=request_id,
+            ):
+                if isinstance(item, PipelineStageEvent):
+                    yield format_sse_event("status", {"stage": item.stage})
+                else:
+                    pipeline_outcome = item
+        except NormalizedLLMError as exc:
             latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            retrieval_meta = RetrievalMetadata(
-                retrieved_count=0,
-                selected_count=0,
-                insufficient_evidence=True,
-                selected_document_ids=retrieval.searched_document_ids,
+            failed_msg = await self._messages.create_assistant_message(
+                conversation_id=conversation.id,
+                user_id=user_id,
+                provider=llm_provider.provider_id,
+                model=llm_provider.model_id,
+                initial_status="failed",
             )
+            await self._messages.finalize_assistant_message(
+                message_id=failed_msg.id,
+                user_id=user_id,
+                status="failed",
+                content="",
+                citations=[],
+                latency_ms=latency_ms,
+                error_code=exc.code,
+            )
+            await self._conversations.record_message_activity(
+                conversation_id=conversation.id,
+                user_id=user_id,
+                message_delta=1,
+            )
+            yield format_sse_event(
+                "error",
+                {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "request_id": request_id,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
+            )
+            return
+
+        assert pipeline_outcome is not None
+        retrieval_meta = pipeline_outcome.retrieval_metadata
+
+        # Insufficient evidence -> skip LLM generation call
+        if pipeline_outcome.insufficient_evidence:
+            latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
             assistant_msg = await self._messages.create_assistant_message(
                 conversation_id=conversation.id,
                 user_id=user_id,
@@ -240,68 +302,38 @@ class ChatService:
                     "token_usage": None,
                     "latency_ms": latency_ms,
                     "insufficient_evidence": True,
+                    "degraded": bool(retrieval_meta.degraded_flags),
                 },
             )
             return
 
-        # Stage 2: Build token-budgeted citation-aware context
-        token_counter = self._embeddings.get_token_counter()
-        built_context = build_citation_context(
-            retrieval.hits,
-            max_chunks=self._settings.FINAL_CONTEXT_CHUNKS,
-            max_tokens=self._settings.MAX_CONTEXT_TOKENS,
-            token_counter=token_counter,
-        )
-        retrieval_meta = RetrievalMetadata(
-            retrieved_count=built_context.retrieved_count,
-            selected_count=built_context.selected_count,
-            insufficient_evidence=False,
-            selected_document_ids=retrieval.searched_document_ids,
-        )
-        logger.info(
-            "context_built",
-            request_id=request_id,
-            user_id=user_id,
-            collection_id=conversation.collection_id,
-            conversation_id=conversation.id,
-            retrieved_chunk_count=built_context.retrieved_count,
-            selected_chunk_count=built_context.selected_count,
-            context_tokens=built_context.total_tokens,
-        )
-
-        # Emit safe source metadata preview (never raw vectors or internal paths)
-        sources_payload = [
-            {
-                "citation_id": cid,
-                "document_id": hit.document_id,
-                "document_name": hit.source_name,
-                "page_number": hit.page_number if hit.file_type == "pdf" else None,
-                "section": hit.section,
-                "file_type": hit.file_type,
-            }
-            for cid, hit in built_context.source_map.items()
-        ]
-        yield format_sse_event("sources", {"sources": sources_payload})
-
-        # Load bounded recent conversation history BEFORE inserting current assistant placeholder
-        recent_completed = await self._messages.list_recent_completed_window(
-            conversation_id=conversation.id,
-            user_id=user_id,
-            limit=self._settings.CHAT_HISTORY_MAX_MESSAGES + 1,
-        )
-        prior_turns = [msg for msg in recent_completed if msg.id != user_msg.id]
-        bounded_history = select_bounded_history(
-            prior_turns,
-            max_messages=self._settings.CHAT_HISTORY_MAX_MESSAGES,
-            max_tokens=self._settings.CHAT_HISTORY_MAX_TOKENS,
-            token_counter=token_counter,
-        )
-
-        prompt_messages = build_rag_messages(
-            question=payload.content,
-            context_text=built_context.context_text,
-            history_messages=bounded_history,
-        )
+        built_context = pipeline_outcome.built_context
+        if pipeline_outcome.no_retrieval or built_context is None:
+            sources_payload: list[dict[str, Any]] = []
+            source_map_for_citations = {}
+            prompt_messages = build_conversational_messages(
+                question=payload.content,
+                history_messages=bounded_history,
+            )
+        else:
+            source_map_for_citations = built_context.source_map
+            sources_payload = [
+                {
+                    "citation_id": cid,
+                    "document_id": hit.document_id,
+                    "document_name": hit.source_name,
+                    "page_number": hit.page_number if hit.file_type == "pdf" else None,
+                    "section": hit.section,
+                    "file_type": hit.file_type,
+                }
+                for cid, hit in built_context.source_map.items()
+            ]
+            yield format_sse_event("sources", {"sources": sources_payload})
+            prompt_messages = build_rag_messages(
+                question=payload.content,
+                context_text=built_context.context_text,
+                history_messages=bounded_history,
+            )
 
         assistant_msg = await self._messages.create_assistant_message(
             conversation_id=conversation.id,
@@ -315,9 +347,10 @@ class ChatService:
         yield format_sse_event(
             "status",
             {
-                "stage": "generating",
+                "stage": "generating_answer",
                 "provider": llm_provider.provider_id,
                 "model": llm_provider.model_id,
+                "degraded": bool(retrieval_meta.degraded_flags),
             },
         )
         logger.info(
@@ -498,7 +531,7 @@ class ChatService:
         raw_answer = "".join(raw_parts)
         canonical_answer, citations = validate_and_extract_citations(
             raw_answer,
-            built_context.source_map,
+            source_map_for_citations,
         )
         if not canonical_answer:
             canonical_answer = INSUFFICIENT_EVIDENCE_MESSAGE
@@ -511,7 +544,7 @@ class ChatService:
             user_id=user_id,
             conversation_id=conversation.id,
             message_id=assistant_msg.id,
-            retrieved_chunk_count=built_context.selected_count,
+            retrieved_chunk_count=retrieval_meta.selected_count,
             cited_chunk_count=len(citations),
         )
 
@@ -570,6 +603,7 @@ class ChatService:
                 "token_usage": serialized_usage,
                 "latency_ms": latency_ms,
                 "insufficient_evidence": False,
+                "degraded": bool(retrieval_meta.degraded_flags),
             },
         )
 

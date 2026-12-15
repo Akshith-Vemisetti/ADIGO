@@ -111,6 +111,28 @@ class Settings(BaseSettings):
     CHAT_HISTORY_MAX_MESSAGES: int = Field(default=8, ge=0, le=50)
     CHAT_HISTORY_MAX_TOKENS: int = Field(default=2000, ge=128, le=16000)
 
+    # Adaptive Advanced Retrieval & Local Cross-Encoder Reranking (Phase 5)
+    QUERY_PLANNING_ENABLED: bool = True
+    MAX_SEARCH_QUERIES: int = Field(default=4, ge=1, le=10)
+    MAX_SUB_QUESTIONS: int = Field(default=4, ge=1, le=10)
+    QUERY_PLANNER_MAX_TOKENS: int = Field(default=800, ge=64, le=2000)
+
+    DENSE_TOP_K: int = Field(default=20, ge=1, le=100)
+    SPARSE_TOP_K: int = Field(default=20, ge=1, le=100)
+    RRF_K: int = Field(default=60, ge=1, le=200)
+    FUSION_TOP_K: int = Field(default=30, ge=1, le=100)
+
+    RERANKER_ENABLED: bool = False
+    RERANKER_PROVIDER: Literal["fastembed"] = "fastembed"
+    RERANKER_MODEL: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    RERANKER_CANDIDATES: int = Field(default=15, ge=1, le=50)
+    RERANKER_BATCH_SIZE: int = Field(default=8, ge=1, le=64)
+    RERANKER_ALLOW_DEGRADED_FALLBACK: bool = True
+    MIN_FINAL_RERANK_SCORE: float | None = None
+
+    FINAL_MMR_ENABLED: bool = True
+    FINAL_MMR_LAMBDA: float = Field(default=0.70, ge=0.0, le=1.0)
+
     @field_validator("API_V1_PREFIX")
     @classmethod
     def validate_api_prefix(cls, value: str) -> str:
@@ -232,6 +254,10 @@ class Settings(BaseSettings):
             raise ValueError("CHUNK_SIZE_TOKENS cannot exceed MODEL_MAX_TOKENS.")
         if self.FINAL_CONTEXT_CHUNKS > self.RETRIEVAL_TOP_K:
             raise ValueError("FINAL_CONTEXT_CHUNKS cannot exceed RETRIEVAL_TOP_K.")
+        if self.FINAL_CONTEXT_CHUNKS > self.RERANKER_CANDIDATES:
+            raise ValueError("FINAL_CONTEXT_CHUNKS cannot exceed RERANKER_CANDIDATES.")
+        if self.RERANKER_CANDIDATES > self.FUSION_TOP_K:
+            raise ValueError("RERANKER_CANDIDATES cannot exceed FUSION_TOP_K.")
 
         return self
 

@@ -19,7 +19,7 @@ PAYLOAD_INDEX_FIELDS: tuple[str, ...] = ("user_id", "collection_id", "document_i
 
 @dataclass(frozen=True, slots=True)
 class DenseSearchHit:
-    """Single tenant-isolated dense vector hit returned from Qdrant."""
+    """Single tenant-isolated vector search hit returned from Qdrant."""
 
     chunk_id: str
     document_id: str
@@ -33,6 +33,7 @@ class DenseSearchHit:
     text: str
     token_count: int
     score: float
+    dense_vector: list[float] | None = None
 
 
 class QdrantVectorStore:
@@ -196,23 +197,11 @@ class QdrantVectorStore:
             wait=True,
         )
 
-    async def search_dense(
-        self,
-        *,
-        user_id: str,
-        collection_id: str,
-        allowed_document_ids: list[str],
-        query_vector: list[float],
-        limit: int,
-        score_threshold: float,
-    ) -> list[DenseSearchHit]:
-        """Search named dense vector exclusively within authenticated user/collection/doc scope."""
-        if not allowed_document_ids or limit <= 0:
-            return []
-        if not await self._client.collection_exists(self._collection_name):
-            return []
-
-        query_filter = models.Filter(
+    @staticmethod
+    def _build_tenant_filter(
+        *, user_id: str, collection_id: str, allowed_document_ids: list[str]
+    ) -> models.Filter:
+        return models.Filter(
             must=[
                 models.FieldCondition(
                     key="user_id",
@@ -229,19 +218,17 @@ class QdrantVectorStore:
             ]
         )
 
-        response = await self._client.query_points(
-            collection_name=self._collection_name,
-            query=query_vector,
-            using=DENSE_VECTOR_NAME,
-            query_filter=query_filter,
-            limit=limit,
-            score_threshold=score_threshold,
-            with_payload=True,
-            with_vectors=False,
-        )
-
+    @staticmethod
+    def _parse_query_points(
+        points: list[models.ScoredPoint],
+        *,
+        user_id: str,
+        collection_id: str,
+        allowed_document_ids: list[str],
+    ) -> list[DenseSearchHit]:
         hits: list[DenseSearchHit] = []
-        for point in response.points:
+        allowed_set = set(allowed_document_ids)
+        for point in points:
             payload = point.payload or {}
             # Defense-in-depth tenant assertion
             if (
@@ -250,7 +237,7 @@ class QdrantVectorStore:
             ):
                 continue
             doc_id = str(payload.get("document_id", ""))
-            if doc_id not in allowed_document_ids:
+            if doc_id not in allowed_set:
                 continue
 
             file_type = str(payload.get("file_type", "")).lower()
@@ -268,6 +255,15 @@ class QdrantVectorStore:
             if not text:
                 continue
 
+            dense_vec: list[float] | None = None
+            raw_vec = getattr(point, "vector", None)
+            if isinstance(raw_vec, dict):
+                named = raw_vec.get(DENSE_VECTOR_NAME)
+                if isinstance(named, list) and named:
+                    dense_vec = [float(x) for x in named]
+            elif isinstance(raw_vec, list) and raw_vec:
+                dense_vec = [float(x) for x in raw_vec]
+
             hits.append(
                 DenseSearchHit(
                     chunk_id=str(payload.get("chunk_id") or point.id),
@@ -282,6 +278,86 @@ class QdrantVectorStore:
                     text=text,
                     token_count=int(payload.get("token_count", 0)),
                     score=float(point.score),
+                    dense_vector=dense_vec,
                 )
             )
         return hits
+
+    async def search_dense(
+        self,
+        *,
+        user_id: str,
+        collection_id: str,
+        allowed_document_ids: list[str],
+        query_vector: list[float],
+        limit: int,
+        score_threshold: float | None = None,
+        with_dense_vectors: bool = False,
+    ) -> list[DenseSearchHit]:
+        """Search named dense vector exclusively within authenticated user/collection/doc scope."""
+        if not allowed_document_ids or limit <= 0:
+            return []
+        if not await self._client.collection_exists(self._collection_name):
+            return []
+
+        query_filter = self._build_tenant_filter(
+            user_id=user_id,
+            collection_id=collection_id,
+            allowed_document_ids=allowed_document_ids,
+        )
+        response = await self._client.query_points(
+            collection_name=self._collection_name,
+            query=query_vector,
+            using=DENSE_VECTOR_NAME,
+            query_filter=query_filter,
+            limit=limit,
+            score_threshold=score_threshold,
+            with_payload=True,
+            with_vectors=[DENSE_VECTOR_NAME] if with_dense_vectors else False,
+        )
+        return self._parse_query_points(
+            response.points,
+            user_id=user_id,
+            collection_id=collection_id,
+            allowed_document_ids=allowed_document_ids,
+        )
+
+    async def search_sparse(
+        self,
+        *,
+        user_id: str,
+        collection_id: str,
+        allowed_document_ids: list[str],
+        sparse_vector: SparseVectorData,
+        limit: int,
+        with_dense_vectors: bool = False,
+    ) -> list[DenseSearchHit]:
+        """Search named sparse BM25 vector exclusively within user/collection/doc scope."""
+        if not allowed_document_ids or limit <= 0 or not sparse_vector.indices:
+            return []
+        if not await self._client.collection_exists(self._collection_name):
+            return []
+
+        query_filter = self._build_tenant_filter(
+            user_id=user_id,
+            collection_id=collection_id,
+            allowed_document_ids=allowed_document_ids,
+        )
+        response = await self._client.query_points(
+            collection_name=self._collection_name,
+            query=models.SparseVector(
+                indices=sparse_vector.indices,
+                values=sparse_vector.values,
+            ),
+            using=SPARSE_VECTOR_NAME,
+            query_filter=query_filter,
+            limit=limit,
+            with_payload=True,
+            with_vectors=[DENSE_VECTOR_NAME] if with_dense_vectors else False,
+        )
+        return self._parse_query_points(
+            response.points,
+            user_id=user_id,
+            collection_id=collection_id,
+            allowed_document_ids=allowed_document_ids,
+        )

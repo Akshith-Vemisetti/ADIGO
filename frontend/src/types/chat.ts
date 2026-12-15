@@ -107,6 +107,7 @@ export interface StreamDonePayload {
   token_usage: TokenUsage | null;
   latency_ms: number | null;
   insufficient_evidence: boolean;
+  degraded?: boolean;
 }
 
 export interface StreamErrorPayload {
@@ -116,10 +117,20 @@ export interface StreamErrorPayload {
   retry_after_seconds?: number | null;
 }
 
-export type StreamStatusStage = 'retrieving' | 'generating';
+export type StreamStatusStage =
+  | 'understanding_question'
+  | 'rewriting_query'
+  | 'searching_documents'
+  | 'fusing_results'
+  | 'diversifying_results'
+  | 'reranking_evidence'
+  | 'generating_answer'
+  | 'retrieving'
+  | 'generating';
 
 export interface StreamStatusPayload {
   stage: StreamStatusStage;
   provider?: LLMProviderId;
   model?: string;
+  degraded?: boolean;
 }

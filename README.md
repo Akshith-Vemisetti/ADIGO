@@ -1,19 +1,20 @@
 # ADIGO — Advanced Multi-Document RAG Research Assistant
 
-**Current Status:** **Phase 4 — Basic Grounded RAG Chat** (Completed).
+**Current Status:** **Phase 5 — Adaptive Advanced Retrieval & Diversity-Aware Selection** (Completed).
 
-Phase 4 delivers ADIGO's first end-to-end grounded multi-document question-answering experience using two user-selectable free cloud LLM providers (**Groq `openai/gpt-oss-120b`** and **Google Gemini `gemini-3.5-flash-lite`**), collection-scoped dense vector retrieval in Qdrant, token-budgeted citation-aware context, server-validated inline `[1]` citations, SSE streaming with stop-generation support, and persistent multi-turn conversations in MongoDB.
+Phase 5 upgrades ADIGO from single-shot dense retrieval to an adaptive, hybrid multi-stage retrieval pipeline: conversation-aware follow-up query rewriting, intent analysis, adaptive strategy selection (`single`, `multi_query`, `decompose`, `no_retrieval`), hybrid Qdrant dense semantic (`BAAI/bge-small-en-v1.5`) + sparse lexical (`Qdrant/bm25` with IDF) retrieval, Reciprocal Rank Fusion (`RRF_K=60`) with sub-question provenance filtering, optional local CPU cross-encoder reranking (`FastEmbed TextCrossEncoder` with `Xenova/ms-marco-MiniLM-L-6-v2`), and Final Diversity-Aware MMR (`FINAL_MMR_LAMBDA=0.70`). Based on a 22-query controlled multi-document benchmark, ADIGO ships **`RERANKER_ENABLED=false`** by default (`RRF -> Final Diversity-Aware MMR`) because it delivers higher `Recall@6` (`0.936` vs `0.897`) and `1.000` sub-question coverage at ~7.5x lower latency (`46.7 ms` vs `353.8 ms`), while keeping the local cross-encoder fully configurable when desired.
 
-> **Important Scope Note (Phase 5+ Roadmap):**
-> Phase 4 implements **basic dense retrieval only** against the current user question. It does **not** yet include hybrid dense + sparse BM25 query retrieval, Reciprocal Rank Fusion (RRF), MMR diversification, cross-encoder reranking, multi-query generation, query decomposition, follow-up query rewriting, LangGraph workflows, evidence grading, or conversation summarization. Phase 3 sparse `Qdrant/bm25` vectors remain indexed and untouched for Phase 5.
+> **Important Scope Note (Phase 6+ Roadmap):**
+> Phase 5 does **not** yet include LangGraph stateful loops, LLM evidence grading, corrective retrieval retries, hallucination verification loops, long-conversation summarization, or RAGAS evaluation. Those belong to Phase 6+.
 
 ---
 
 ## Architecture Summary
 
-### Local Retrieval & Ingestion Stack (Phase 3 + Phase 4)
+### Local Retrieval, Ingestion & Reranking Stack (Phases 3–5)
 - **Dense Embeddings**: `FastEmbed` running locally (`BAAI/bge-small-en-v1.5`, `384` dimensions, `Cosine` distance)
-- **Sparse Embeddings**: `FastEmbed` running locally (`Qdrant/bm25` with Qdrant `Modifier.IDF`) — indexed during ingestion, reserved for Phase 5 hybrid search
+- **Sparse Embeddings**: `FastEmbed` running locally (`Qdrant/bm25` with Qdrant `Modifier.IDF`) — actively queried during Phase 5 hybrid search
+- **Local Cross-Encoder Reranker**: `FastEmbed TextCrossEncoder` (`Xenova/ms-marco-MiniLM-L-6-v2`, Apache 2.0, CPU-only, cached in the persistent FastEmbed Docker volume)
 - **Vector Database**: Local Qdrant (`adigo_chunks` collection, keyword payload indexes on `user_id`, `collection_id`, `document_id`, `file_type`)
 - **Application Database**: MongoDB (`users`, `refresh_sessions`, `collections`, `documents`, `ingestion_jobs`, `conversations`, `messages`)
 - **Background Queue**: Redis + `arq` worker (`adigo-worker`)
@@ -35,15 +36,42 @@ Only these two approved free-tier models are supported via official LangChain ad
 
 ---
 
-## Grounded RAG Pipeline & Citations
+## Adaptive RAG Pipeline & Citations (Phase 5)
 
 1. **Tenant & Document Scope:** Queries filter Qdrant strictly by `user_id`, `collection_id`, and `document_id` restricted to `status == "completed"` documents (or the user's selected completed subset).
-2. **Dense Retrieval:** Embeds the current question with `BAAI/bge-small-en-v1.5` and searches Qdrant's named `dense` vector (`RETRIEVAL_TOP_K=8`, `MIN_RETRIEVAL_SCORE=0.25`).
-3. **Insufficient Evidence Guard:** If no completed documents exist or zero chunks meet `MIN_RETRIEVAL_SCORE`, ADIGO skips calling the cloud LLM and responds directly with `"I couldn't find enough information in the selected documents to answer that question."`.
-4. **Context Construction:** Deduplicates chunks and formats XML-escaped `<source id="1" document="..." page="..." section="...">` blocks within `FINAL_CONTEXT_CHUNKS=6` and `MAX_CONTEXT_TOKENS=4500`. Document content is treated strictly as untrusted evidence, never system instructions.
-5. **Bounded History:** Includes at most `CHAT_HISTORY_MAX_MESSAGES=8` and `CHAT_HISTORY_MAX_TOKENS=2000` of recent completed messages separately from `<sources>` and `<question>`.
-6. **Grounding Prompt & Output Settings:** Versioned prompt (`phase4-v1`) enforces evidence-only answers, inline `[n]` markers, Markdown formatting without raw HTML, and no hidden reasoning traces (`LLM_TEMPERATURE=0.1`, `LLM_MAX_OUTPUT_TOKENS=1200`, `LLM_TIMEOUT_SECONDS=60`).
-7. **Server-Side Citation Validation:** Extracts inline `[n]` markers, removes invalid IDs, and builds `PersistedCitation` records strictly from server-owned Qdrant metadata (`page_number` for PDFs only, `section` when available, supporting `excerpt`). Deleting a document scrubs historical citation excerpts (`source_deleted=true`) and removes the document from conversation filters while keeping assistant answer text intact.
+2. **Query Planning & Follow-Up Rewriting:** Uses one bounded structured-output call on the user's selected model (`QueryPlanner`) with recent turns (stripped of citation markers and external doc context) to detect intent (`factual`, `summarization`, `comparative`, `multi_part`, `follow_up`, `conversational`), rewrite ambiguous follow-ups into `standalone_query` inside internal retrieval metadata (preserving the user's original question verbatim), and choose `single`, `multi_query` (up to `MAX_SEARCH_QUERIES=4`), `decompose` (up to `MAX_SUB_QUESTIONS=4`), or `no_retrieval` (strictly for conversational greetings). Falls back cleanly to single-query retrieval on malformed planner output.
+3. **Hybrid Dense + Sparse Search:** Embeds every planned query/sub-question with `BAAI/bge-small-en-v1.5` (`DENSE_TOP_K=20`, `MIN_RETRIEVAL_SCORE=0.25`) and `Qdrant/bm25` (`SPARSE_TOP_K=20`) in parallel against named Qdrant vectors `dense` and `sparse`.
+4. **Reciprocal Rank Fusion (RRF) & Deduplication:** Fuses dense and sparse ranked lists by `chunk_id` (`RRF_K=60`, `FUSION_TOP_K=30`) with `sub_question_rank_cutoff=5` so noisy lower-rank matches do not dilute sub-question provenance, plus round-robin sub-question balance.
+5. **Corrected Pipeline Order — Optional Cross-Encoder Reranking Before Final MMR:**
+   - **Why `RRF -> MMR -> Reranker` was replaced:** Running pure relevance reranking *after* MMR allowed overlapping high-scoring duplicates to re-cluster into top-`K`, destroying MMR diversity (`DupRate` rose from `0.083` to `0.194`) and dropping `Recall@6` (`0.944` -> `0.889`).
+   - **Corrected flow when `RERANKER_ENABLED=true`:** `Dense + Sparse -> RRF -> FastEmbed TextCrossEncoder (Xenova/ms-marco-MiniLM-L-6-v2` scoring `RERANKER_CANDIDATES=15`) `-> Final Diversity-Aware MMR (FINAL_MMR_LAMBDA=0.70, selecting FINAL_CONTEXT_CHUNKS=6` using min-max normalized reranker logits for relevance, cosine similarity on stored dense vectors for diversity, unseen-document tie-breaking, and sub-question coverage preservation without forcing `< 0.15` noise) `-> Token-Budgeted Context`.
+   - **Default (`RERANKER_ENABLED=false`) & Degraded Mode:** When disabled, reranking is skipped completely, `reranking_evidence` is omitted from SSE status events, and Final MMR uses normalized `fused_score` (`RRF -> Final MMR`). When enabled but local scoring throws an exception and `RERANKER_ALLOW_DEGRADED_FALLBACK=true`, ADIGO degrades safely to `RRF -> Final MMR`, records `reranker_degraded` internally, and displays a dismissible UI notice.
+6. **Insufficient Evidence Guard & Grounded Context:** If no completed documents exist or zero candidates survive context budgeting (`FINAL_CONTEXT_CHUNKS=6`, `MAX_CONTEXT_TOKENS=4500`), ADIGO skips answer generation and responds with `"I couldn't find enough information in the selected documents to answer that question."`. Evidence is wrapped in XML-escaped `<source>` blocks separately from bounded conversation history (`CHAT_HISTORY_MAX_MESSAGES=8`, `CHAT_HISTORY_MAX_TOKENS=2000`) under prompt `phase5-v1`.
+7. **Server-Side Citation Validation:** Extracts inline `[n]` markers, removes invalid IDs, and builds `PersistedCitation` records strictly from server-owned Qdrant metadata (`page_number` for PDFs only, `section` when available, supporting `excerpt`). Deleting a document scrubs historical citation excerpts (`source_deleted=true`) and removes the document from conversation filters while keeping assistant answer text intact. Internal retrieval diagnostics (counts, timings, standalone query, degraded flags) persist in `messages.retrieval_metadata` and are never exposed as confidence scores or leaked in normal list responses.
+
+---
+
+## Retrieval Evaluation Methodology & Measured Results
+
+**Methodology ([`eval_retrieval_quality.py`](backend/scripts/eval_retrieval_quality.py)):** Evaluated deterministically with real local `BAAI/bge-small-en-v1.5`, `Qdrant/bm25`, and `Xenova/ms-marco-MiniLM-L-6-v2` across **22 manually labelled queries** (`20` answerable + `2` unsupported out-of-domain queries) and **`24` multi-document chunks** (`5` source documents) covering exact keywords, semantic paraphrases, terminology mismatches, single-doc factual questions, summarization, comparative multi-doc queries, multi-part queries, follow-up rewrites, near-duplicates, document diversity, and unsupported queries (`top_k = 6`).
+
+| Variant | Recall@6 | MRR | nDCG@6 | DupRate | DocDiv | SubQ Cov | Ret (ms) | Rerank (ms) | Total (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `1_dense_only` | `0.913` | `0.927` | `0.863` | `0.075` | `3.40` | `0.896` | `45.3` | `0.0` | `45.3` |
+| `2_dense_sparse_rrf` | `0.934` | `0.808` | `0.818` | `0.117` | `3.55` | `0.938` | `40.5` | `0.0` | `40.5` |
+| `3_rrf_mmr` *(Chosen Default)* | **`0.936`** | `0.808` | `0.828` | `0.075` | `3.65` | **`1.000`** | `46.7` | `0.0` | **`46.7`** |
+| `4_rrf_rerank` | `0.938` | `0.885` | `0.866` | `0.125` | `3.55` | `1.000` | `40.5` | `307.2` | `347.8` |
+| `5_rrf_mmr_then_rerank` *(Rejected)* | `0.938` | `0.885` | `0.866` | `0.100` | `3.60` | `1.000` | `83.8` | `282.2` | `366.0` |
+| `6_rrf_rerank_then_mmr` (`N=15, λ=0.70`) | `0.897` | `0.877` | `0.843` | `0.067` | `4.10` | `0.958` | `46.6` | `307.2` | `353.8` |
+
+*Shortlist × Lambda Sweep for `RRF -> Reranker -> Final MMR`:*
+- `N=10`: `Rec@6 = 0.919`, `MRR = 0.868`, `nDCG@6 = 0.850`, `SubQ = 0.958`, `RrMs = 76.0 ms` (`Dup 0.058` @ `λ=0.60`, `0.075` @ `λ=0.70/0.80`)
+- `N=15`: `Rec@6 = 0.897`, `MRR = 0.877`, `nDCG@6 = 0.842–0.843`, `SubQ = 0.958`, `RrMs = 77.4 ms` (`Dup 0.050 / 0.067 / 0.075`, `Div = 4.10 / 4.10 / 4.05` across `λ=0.60 / 0.70 / 0.80`)
+- `N=20`: `Rec@6 = 0.897`, `MRR = 0.877`, `nDCG@6 = 0.840–0.841`, `SubQ = 0.958`, `RrMs = 98.4 ms`
+
+**Default Selection Decision:** We do **not** claim that local MS-MARCO MiniLM reranking improves overall retrieval quality on ADIGO's workload. While corrected `RRF -> Reranker -> Final MMR` improved `MRR` (`0.877` vs `0.808`), `nDCG@6` (`0.843` vs `0.828`), and `DocDiv` (`4.10` vs `3.65`), it reduced `Recall@6` (`0.897` at `N=15`, `0.919` at `N=10` vs `0.936`), dropped sub-question coverage (`0.958` vs `1.000`) because MS-MARCO single-query logits penalize single-subtopic chunks on multi-part queries, and added `76–307 ms` CPU latency. Therefore **`RERANKER_ENABLED=false`** (`RRF -> Final Diversity-Aware MMR`) is the default configuration, with `Xenova/ms-marco-MiniLM-L-6-v2` retained as an evaluated optional pipeline stage.
+
+**Evaluation Limitations:** This controlled fixture (`22` synthetic queries over `24` short chunks) is small and cannot replace large-scale domain evaluation; furthermore, `BAAI/bge-small-en-v1.5` assigns relatively high baseline cosine similarities (`~0.63–0.65`) even on out-of-domain queries, meaning unsupported-question refusal at generation time relies on LLM evidence adherence until dedicated Phase 6 evidence grading is introduced.
 
 ---
 
@@ -51,11 +79,11 @@ Only these two approved free-tier models are supported via official LangChain ad
 
 `POST /api/v1/conversations/{conversation_id}/messages/stream` returns `text/event-stream` with `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`:
 
-- `event: status` — `{"stage": "retrieving"}` or `{"stage": "generating", "provider": "...", "model": "..."}`
+- `event: status` — Progressive stage events emitted strictly for executed steps: `understanding_question`, `rewriting_query` *(only when rewritten)*, `searching_documents`, `fusing_results`, `reranking_evidence` *(only when `RERANKER_ENABLED=true`)*, `diversifying_results` *(only when `FINAL_MMR_ENABLED=true`)*, and `generating_answer` (paired with `provider` & `model`)
 - `event: sources` — Safe retrieved source previews
 - `event: token` — Incremental text deltas `{"content": "..."}`
 - `event: citations` — Validated server-side `CitationResponse[]`
-- `event: done` — Canonical validated answer, citations, token usage, latency, and IDs (frontend replaces provisional streamed text with `done.content`)
+- `event: done` — Canonical validated answer, citations, token usage, latency, `degraded` boolean, and IDs (frontend replaces provisional streamed text with `done.content`)
 - `event: error` — Safe normalized codes (`PROVIDER_NOT_CONFIGURED`, `PROVIDER_AUTHENTICATION_FAILED`, `PROVIDER_RATE_LIMITED`, `PROVIDER_UNAVAILABLE`, `PROVIDER_TIMEOUT`, `MODEL_UNAVAILABLE`, `GENERATION_FAILED`)
 
 Clients send a `client_message_id` for idempotent retry handling and may cancel generation mid-stream via `AbortController` (persisting `status="cancelled"`).
@@ -103,6 +131,27 @@ FINAL_CONTEXT_CHUNKS=6
 MAX_CONTEXT_TOKENS=4500
 MIN_RETRIEVAL_SCORE=0.25
 
+# Phase 5 Adaptive Retrieval, Optional Reranking & Final MMR
+QUERY_PLANNING_ENABLED=true
+MAX_SEARCH_QUERIES=4
+MAX_SUB_QUESTIONS=4
+QUERY_PLANNER_MAX_TOKENS=400
+
+DENSE_TOP_K=20
+SPARSE_TOP_K=20
+RRF_K=60
+FUSION_TOP_K=30
+
+RERANKER_ENABLED=false
+RERANKER_PROVIDER=fastembed
+RERANKER_MODEL=Xenova/ms-marco-MiniLM-L-6-v2
+RERANKER_CANDIDATES=15
+RERANKER_BATCH_SIZE=8
+RERANKER_ALLOW_DEGRADED_FALLBACK=true
+
+FINAL_MMR_ENABLED=true
+FINAL_MMR_LAMBDA=0.70
+
 CHAT_HISTORY_MAX_MESSAGES=8
 CHAT_HISTORY_MAX_TOKENS=2000
 
@@ -137,6 +186,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy app tests
 uv run pytest -v
+uv run python scripts/eval_retrieval_quality.py
 ```
 To run opt-in live provider integration verification against the running Docker backend (consumes minimal free-tier quota):
 ```powershell
@@ -163,8 +213,8 @@ npm run test:e2e   # Requires Docker stack running on localhost:5173 & localhost
 2. **Phase 2 – Authentication & Collections** *(Completed)*
 3. **Phase 3 – Document Upload & Ingestion** *(Completed)*
 4. **Phase 4 – Basic Grounded RAG** *(Completed)*
-5. **Phase 5 – Advanced Retrieval** *(Next: follow-up query rewriting, classification, multi-query, decomposition, hybrid dense + sparse RRF, MMR, reranking)*
-6. **Phase 6 – LangGraph Intelligence & Guardrails**
+5. **Phase 5 – Advanced Retrieval** *(Completed: follow-up query rewriting, intent classification, multi-query, decomposition, hybrid dense + sparse BM25 + RRF, MMR diversification, local FastEmbed MiniLM reranking)*
+6. **Phase 6 – LangGraph Intelligence & Guardrails** *(Next)*
 7. **Phase 7 – Evaluation & Observability**
 8. **Phase 8 – UI Refinement & Complete Product Experience**
 9. **Phase 9 – Testing, Security & Optimization**
