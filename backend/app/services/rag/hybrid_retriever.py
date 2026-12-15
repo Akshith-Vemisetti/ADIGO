@@ -9,6 +9,7 @@ from app.repositories.documents import DocumentRepository
 from app.services.embeddings.base import EmbeddingProvider
 from app.services.rag.fusion import RankedRetrievalList
 from app.services.rag.query_planner import QueryPlan
+from app.services.rag.retrieval_cache import RetrievalCache
 from app.services.vector_store.qdrant_store import QdrantVectorStore
 
 
@@ -23,6 +24,7 @@ class HybridSearchOutput:
     sparse_candidate_count: int
     dense_latency_ms: float
     sparse_latency_ms: float
+    cache_hit: bool = False
 
 
 class HybridRetriever:
@@ -35,11 +37,13 @@ class HybridRetriever:
         embedding_provider: EmbeddingProvider,
         vector_store: QdrantVectorStore,
         settings: Settings,
+        cache: RetrievalCache | None = None,
     ) -> None:
         self._documents = document_repo
         self._embeddings = embedding_provider
         self._vector_store = vector_store
         self._settings = settings
+        self._cache = cache
 
     async def validate_scope(
         self,
@@ -110,6 +114,25 @@ class HybridRetriever:
                 sparse_latency_ms=0.0,
             )
 
+        if self._cache is not None:
+            cached = await self._cache.get(
+                user_id=user_id,
+                collection_id=collection_id,
+                selected_document_ids=selected_document_ids,
+                plan=plan,
+            )
+            if cached is not None:
+                return HybridSearchOutput(
+                    ranked_lists=cached["ranked_lists"],
+                    searched_document_ids=allowed_doc_ids,
+                    has_completed_documents=True,
+                    dense_candidate_count=cached["dense_candidate_count"],
+                    sparse_candidate_count=cached["sparse_candidate_count"],
+                    dense_latency_ms=0.0,
+                    sparse_latency_ms=0.0,
+                    cache_hit=True,
+                )
+
         with_dense_vectors = self._settings.FINAL_MMR_ENABLED
 
         async def _run_dense_all() -> tuple[list[RankedRetrievalList], int, float]:
@@ -170,12 +193,27 @@ class HybridRetriever:
             (sparse_lists, sparse_count, sparse_ms),
         ) = await asyncio.gather(_run_dense_all(), _run_sparse_all())
 
+        ranked_lists = [*dense_lists, *sparse_lists]
+        if self._cache is not None:
+            await self._cache.set(
+                user_id=user_id,
+                collection_id=collection_id,
+                selected_document_ids=selected_document_ids,
+                plan=plan,
+                ranked_lists=ranked_lists,
+                searched_document_ids=allowed_doc_ids,
+                has_completed_documents=True,
+                dense_candidate_count=dense_count,
+                sparse_candidate_count=sparse_count,
+            )
+
         return HybridSearchOutput(
-            ranked_lists=[*dense_lists, *sparse_lists],
+            ranked_lists=ranked_lists,
             searched_document_ids=allowed_doc_ids,
             has_completed_documents=True,
             dense_candidate_count=dense_count,
             sparse_candidate_count=sparse_count,
             dense_latency_ms=dense_ms,
             sparse_latency_ms=sparse_ms,
+            cache_hit=False,
         )

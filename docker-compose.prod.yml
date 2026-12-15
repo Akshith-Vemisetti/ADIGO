@@ -1,0 +1,253 @@
+x-prod-logging: &prod-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-backend-prod-env: &backend-prod-env
+  APP_NAME: ${APP_NAME:-ADIGO}
+  APP_ENV: production
+  DEBUG: "false"
+  API_V1_PREFIX: /api/v1
+  BACKEND_HOST: 0.0.0.0
+  BACKEND_PORT: 8000
+  FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL must be set}
+  CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS must be set}
+  TRUSTED_HOSTS: ${TRUSTED_HOSTS:?TRUSTED_HOSTS must be set}
+  PROXY_HEADERS_ENABLED: "true"
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: json
+  MONGODB_URL: ${MONGODB_URL:-mongodb://mongodb:27017}
+  MONGODB_DATABASE: ${MONGODB_DATABASE:-adigo}
+  QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
+  JWT_ALGORITHM: HS256
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  REFRESH_COOKIE_NAME: ${REFRESH_COOKIE_NAME:-adigo_refresh_token}
+  COOKIE_SECURE: "true"
+  COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
+  COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+  STORAGE_LOCAL_ROOT: /data/uploads
+  FASTEMBED_CACHE_PATH: /data/fastembed_cache
+  DEFAULT_LLM_PROVIDER: ${DEFAULT_LLM_PROVIDER:-groq}
+  GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  RERANKER_ENABLED: ${RERANKER_ENABLED:-false}
+  LLM_CALL_POLICY: ${LLM_CALL_POLICY:-adaptive}
+  QUERY_PLANNER_POLICY: ${QUERY_PLANNER_POLICY:-adaptive}
+  EVIDENCE_GRADER_POLICY: ${EVIDENCE_GRADER_POLICY:-adaptive}
+  ANSWER_VERIFIER_POLICY: ${ANSWER_VERIFIER_POLICY:-adaptive}
+  RETRIEVAL_CACHE_ENABLED: ${RETRIEVAL_CACHE_ENABLED:-true}
+  RETRIEVAL_CACHE_TTL_SECONDS: ${RETRIEVAL_CACHE_TTL_SECONDS:-300}
+  RETRIEVAL_CACHE_VERSION: ${RETRIEVAL_CACHE_VERSION:-phase7-v1}
+  PUBLIC_REGISTRATION_ENABLED: ${PUBLIC_REGISTRATION_ENABLED:-false}
+  DEMO_MODE_ENABLED: ${DEMO_MODE_ENABLED:-true}
+  RATE_LIMIT_ENABLED: "true"
+  RATE_LIMIT_AUTH_IP_PER_MINUTE: ${RATE_LIMIT_AUTH_IP_PER_MINUTE:-10}
+  RATE_LIMIT_API_IP_PER_MINUTE: ${RATE_LIMIT_API_IP_PER_MINUTE:-60}
+  RATE_LIMIT_CHAT_USER_PER_MINUTE: ${RATE_LIMIT_CHAT_USER_PER_MINUTE:-8}
+  RATE_LIMIT_CHAT_USER_PER_DAY: ${RATE_LIMIT_CHAT_USER_PER_DAY:-40}
+  RATE_LIMIT_UPLOAD_USER_PER_HOUR: ${RATE_LIMIT_UPLOAD_USER_PER_HOUR:-10}
+  RATE_LIMIT_UPLOAD_BYTES_USER_PER_DAY: ${RATE_LIMIT_UPLOAD_BYTES_USER_PER_DAY:-26214400}
+  GROQ_DAILY_CALL_BUDGET: ${GROQ_DAILY_CALL_BUDGET:-500}
+  GEMINI_DAILY_CALL_BUDGET: ${GEMINI_DAILY_CALL_BUDGET:-300}
+  METRICS_ENABLED: ${METRICS_ENABLED:-true}
+  METRICS_PATH: /metrics
+  METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+  RUN_LLM_QUALITY_EVAL: "false"
+
+services:
+  mongodb:
+    image: mongo:8.0
+    container_name: adigo-mongodb
+    restart: unless-stopped
+    volumes:
+      - mongodb_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+    logging: *prod-logging
+    networks:
+      - adigo_internal
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    container_name: adigo-qdrant
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+    logging: *prod-logging
+    networks:
+      - adigo_internal
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: adigo-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+    logging: *prod-logging
+    networks:
+      - adigo_internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: adigo-backend
+    restart: unless-stopped
+    environment:
+      <<: *backend-prod-env
+    volumes:
+      - uploads_data:/data/uploads
+      - fastembed_cache:/data/fastembed_cache
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=2)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+    logging: *prod-logging
+    networks:
+      - adigo_internal
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: adigo-worker
+    restart: unless-stopped
+    environment:
+      <<: *backend-prod-env
+    volumes:
+      - uploads_data:/data/uploads
+      - fastembed_cache:/data/fastembed_cache
+    command: ["arq", "app.workers.ingestion_worker.WorkerSettings"]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+    logging: *prod-logging
+    networks:
+      - adigo_internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_API_BASE_URL: /api/v1
+    container_name: adigo-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging: *prod-logging
+    networks:
+      - adigo_internal
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: adigo-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN_NAME: ${DOMAIN_NAME:?DOMAIN_NAME must be set}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging: *prod-logging
+    networks:
+      - adigo_internal
+
+volumes:
+  mongodb_data:
+  qdrant_data:
+  redis_data:
+  uploads_data:
+  fastembed_cache:
+  caddy_data:
+  caddy_config:
+
+networks:
+  adigo_internal:
+    driver: bridge

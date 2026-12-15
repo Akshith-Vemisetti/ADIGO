@@ -4,9 +4,17 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 
 from app.api.dependencies.auth import (
+    get_app_settings,
     get_chat_service,
     get_conversation_service,
     get_current_user,
+)
+from app.core.config import Settings
+from app.core.exceptions import AppError
+from app.core.rate_limit import (
+    _get_redis_from_request,
+    acquire_duplicate_submit_lock,
+    enforce_chat_rate_limits,
 )
 from app.models.user import UserDocument
 from app.schemas.conversation import (
@@ -172,9 +180,26 @@ async def stream_conversation_message(
     payload: StreamMessageRequest,
     request: Request,
     current_user: UserDocument = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
     chat_service: ChatService = Depends(get_chat_service),
 ) -> StreamingResponse:
     """Validate ownership/model, retrieve dense evidence, and stream grounded answer via SSE."""
+    await enforce_chat_rate_limits(request, user_id=current_user.id, settings=settings)
+    fingerprint = payload.client_message_id or payload.content.strip()
+    acquired = await acquire_duplicate_submit_lock(
+        redis=_get_redis_from_request(request),
+        user_id=current_user.id,
+        conversation_id=conversation_id,
+        fingerprint=fingerprint,
+        ttl_seconds=settings.DUPLICATE_SUBMIT_LOCK_SECONDS,
+    )
+    if not acquired:
+        raise AppError(
+            code="DUPLICATE_SUBMISSION",
+            message="A matching message is already being processed. Please wait a moment.",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(settings.DUPLICATE_SUBMIT_LOCK_SECONDS)},
+        )
     conversation, llm_provider = await chat_service.prepare_stream(
         conversation_id=conversation_id,
         user_id=current_user.id,

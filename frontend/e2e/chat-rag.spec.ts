@@ -40,8 +40,8 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     await page.getByLabel(/^password$/i).fill(password);
     await page.getByRole('button', { name: /^sign in$/i }).click();
     await expect(page.getByText(`Welcome back, ${fullName}`)).toBeVisible();
-    await expect(page.getByText('Phase 6 Build')).toBeVisible();
-    await expect(page.getByText('Corrective Agentic RAG')).toBeVisible();
+    await expect(page.getByText('Phase 7 Build')).toBeVisible();
+    await expect(page.getByText('Production Hardening')).toBeVisible();
 
     // 2. Create collection & upload two complementary documents (Markdown + TXT)
     await page.getByRole('button', { name: /new collection/i }).click();

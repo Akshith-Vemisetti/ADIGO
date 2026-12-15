@@ -226,7 +226,9 @@ class TestQueryPlanner:
         assert "[2]" not in sent_history_text
 
     async def test_multi_query_and_decomposition_deduplicate_and_cap_counts(self) -> None:
-        settings = Settings(MAX_SEARCH_QUERIES=3, MAX_SUB_QUESTIONS=2)
+        settings = Settings(
+            MAX_SEARCH_QUERIES=3, MAX_SUB_QUESTIONS=2, QUERY_PLANNER_POLICY="always"
+        )
         planner = QueryPlanner(settings)
 
         mq_stub = _StubPlannerProvider(
@@ -299,7 +301,7 @@ class TestQueryPlanner:
     async def test_no_retrieval_allowed_for_greeting_but_blocked_for_document_question(
         self,
     ) -> None:
-        planner = QueryPlanner(Settings())
+        planner = QueryPlanner(Settings(QUERY_PLANNER_POLICY="always"))
 
         greeting_stub = _StubPlannerProvider(
             [
@@ -355,7 +357,7 @@ class TestQueryPlanner:
         assert guarded_plan.search_queries == (doc_q,)
 
     async def test_invalid_json_falls_back_safely_and_auth_error_propagates(self) -> None:
-        planner = QueryPlanner(Settings())
+        planner = QueryPlanner(Settings(QUERY_PLANNER_POLICY="always"))
 
         bad_json_stub = _StubPlannerProvider(["not valid json at all"])
         fallback_plan = await planner.plan(
@@ -804,6 +806,7 @@ class TestPhase5ContextAndEndToEndChat:
         mock_qdrant_client: AsyncMock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        app_instance.state.settings.QUERY_PLANNER_POLICY = "always"
         headers, user_id = await _register_and_login(client, email="phase5@example.com")
         col_id = await _create_collection(client, headers, "Adaptive Collection")
         doc_id = await _seed_document(app_instance, user_id=user_id, collection_id=col_id)

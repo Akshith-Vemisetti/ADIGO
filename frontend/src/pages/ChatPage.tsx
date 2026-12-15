@@ -117,6 +117,30 @@ function modelDisplayLabel(
   return `${provider} · ${model}`;
 }
 
+function formatFriendlyChatError(
+  code: string | undefined,
+  message: string,
+  retryAfter?: number | null,
+): string {
+  const waitHint = retryAfter ? ` Please wait ~${String(retryAfter)}s.` : '';
+  if (code === 'PROVIDER_RATE_LIMITED') {
+    return `Provider temporarily rate-limited.${waitHint} You can retry or switch models.`;
+  }
+  if (code === 'DAILY_QUOTA_EXCEEDED') {
+    return message || 'Daily demo quota reached. Please try again tomorrow.';
+  }
+  if (code === 'RATE_LIMITED' || code === 'DUPLICATE_SUBMISSION') {
+    return message || `Rate limit reached.${waitHint}`;
+  }
+  if (code === 'PROVIDER_UNAVAILABLE' || code === 'PROVIDER_TIMEOUT') {
+    return message || 'Provider temporarily unavailable. Please retry or switch models.';
+  }
+  if (!code && /failed to fetch|network|offline/i.test(message)) {
+    return 'Backend unavailable or offline. Please check your connection and retry.';
+  }
+  return message;
+}
+
 export function ChatPage() {
   const { collectionId = '', conversationId } = useParams();
   const navigate = useNavigate();
@@ -181,11 +205,13 @@ export function ChatPage() {
   const [questionInput, setQuestionInput] = useState('');
   const [streamingDraft, setStreamingDraft] = useState<StreamingDraft | null>(null);
   const [chatError, setChatError] = useState<{ code?: string; message: string } | null>(null);
+  const [failedQuestion, setFailedQuestion] = useState<string | null>(null);
   const [retrievalNotice, setRetrievalNotice] = useState<string | null>(null);
   const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isSubmittingRef = useRef(false);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldStickToBottomRef = useRef(true);
 
@@ -306,14 +332,15 @@ export function ChatPage() {
     }
   };
 
-  const handleSubmitQuestion = async (event?: SyntheticEvent) => {
-    event?.preventDefault();
-    const trimmed = questionInput.trim();
-    if (!trimmed || streamingDraft || completedDocs.length === 0) {
+  const submitQuestionText = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed || streamingDraft || isSubmittingRef.current || completedDocs.length === 0) {
       return;
     }
 
+    isSubmittingRef.current = true;
     setChatError(null);
+    setFailedQuestion(null);
     setRetrievalNotice(null);
     shouldStickToBottomRef.current = true;
 
@@ -403,9 +430,14 @@ export function ChatPage() {
             }
           },
           onError: (errPayload) => {
+            setFailedQuestion(trimmed);
             setChatError({
               code: errPayload.code,
-              message: errPayload.message,
+              message: formatFriendlyChatError(
+                errPayload.code,
+                errPayload.message,
+                errPayload.retry_after_seconds,
+              ),
             });
           },
         },
@@ -430,20 +462,38 @@ export function ChatPage() {
           queryKey: chatKeys.messages(targetConversation.id),
         });
       } else {
-        setChatError({
-          code: error instanceof ApiError ? error.code : undefined,
-          message:
-            error instanceof ApiError
+        setFailedQuestion(trimmed);
+        const rawMsg =
+          error instanceof ApiError
+            ? error.message
+            : error instanceof Error
               ? error.message
-              : 'Streaming connection failed. Please try again.',
+              : 'Streaming connection failed. Please try again.';
+        const code = error instanceof ApiError ? error.code : undefined;
+        setChatError({
+          code,
+          message: formatFriendlyChatError(code, rawMsg),
         });
       }
     } finally {
+      isSubmittingRef.current = false;
       setStreamingDraft(null);
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
     }
+  };
+
+  const handleSubmitQuestion = async (event?: SyntheticEvent) => {
+    event?.preventDefault();
+    await submitQuestionText(questionInput);
+  };
+
+  const handleRetryFailedMessage = async () => {
+    if (!failedQuestion) {
+      return;
+    }
+    await submitQuestionText(failedQuestion);
   };
 
   if (collectionQuery.isPending) {
@@ -770,17 +820,31 @@ export function ChatPage() {
                   {chatError.code ? ` (${chatError.code})` : ''}
                 </span>
               </div>
-              {alternativeModel ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    void handleModelChange(alternativeModel.provider, alternativeModel.model);
-                  }}
-                >
-                  Switch to {alternativeModel.display_name}
-                </Button>
-              ) : null}
+              <div className="flex items-center gap-2">
+                {failedQuestion ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="retry-failed-message-button"
+                    onClick={() => {
+                      void handleRetryFailedMessage();
+                    }}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
+                {alternativeModel ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      void handleModelChange(alternativeModel.provider, alternativeModel.model);
+                    }}
+                  >
+                    Switch to {alternativeModel.display_name}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

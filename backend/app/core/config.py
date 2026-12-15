@@ -143,6 +143,53 @@ class Settings(BaseSettings):
     FINAL_MMR_ENABLED: bool = True
     FINAL_MMR_LAMBDA: float = Field(default=0.70, ge=0.0, le=1.0)
 
+    # Adaptive Provider-Call Policy (Phase 7)
+    LLM_CALL_POLICY: Literal["adaptive", "always"] = "adaptive"
+    QUERY_PLANNER_POLICY: Literal["adaptive", "always", "disabled"] = "adaptive"
+    EVIDENCE_GRADER_POLICY: Literal["adaptive", "always", "disabled"] = "adaptive"
+    ANSWER_VERIFIER_POLICY: Literal["adaptive", "always", "disabled"] = "adaptive"
+
+    # Redis Retrieval Cache (Phase 7)
+    RETRIEVAL_CACHE_ENABLED: bool = True
+    RETRIEVAL_CACHE_TTL_SECONDS: int = Field(default=300, ge=10, le=86400)
+    RETRIEVAL_CACHE_VERSION: str = "phase7-v1"
+
+    # Public Quota, Rate Limiting & Feature Flags (Phase 7)
+    PUBLIC_REGISTRATION_ENABLED: bool = True
+    DEMO_MODE_ENABLED: bool = False
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_FAIL_OPEN_NON_AUTH: bool = True
+    RATE_LIMIT_AUTH_IP_PER_MINUTE: int = Field(default=20, ge=1, le=1000)
+    RATE_LIMIT_API_IP_PER_MINUTE: int = Field(default=120, ge=1, le=10000)
+    RATE_LIMIT_CHAT_USER_PER_MINUTE: int = Field(default=15, ge=1, le=500)
+    RATE_LIMIT_CHAT_USER_PER_DAY: int = Field(default=200, ge=1, le=10000)
+    RATE_LIMIT_UPLOAD_USER_PER_HOUR: int = Field(default=30, ge=1, le=1000)
+    RATE_LIMIT_UPLOAD_BYTES_USER_PER_DAY: int = Field(
+        default=100 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024 * 1024
+    )
+    GROQ_DAILY_CALL_BUDGET: int = Field(default=5000, ge=0, le=1000000)
+    GEMINI_DAILY_CALL_BUDGET: int = Field(default=1500, ge=0, le=1000000)
+    DUPLICATE_SUBMIT_LOCK_SECONDS: int = Field(default=5, ge=1, le=60)
+
+    # Provider Resilience (Phase 7)
+    LLM_RETRY_MAX_ATTEMPTS: int = Field(default=2, ge=1, le=5)
+    LLM_RETRY_BASE_DELAY_SECONDS: float = Field(default=0.4, ge=0.05, le=10.0)
+    LLM_RETRY_MAX_DELAY_SECONDS: float = Field(default=4.0, ge=0.1, le=30.0)
+    LLM_CIRCUIT_BREAKER_THRESHOLD: int = Field(default=5, ge=1, le=50)
+    LLM_CIRCUIT_BREAKER_COOLDOWN_SECONDS: int = Field(default=30, ge=1, le=600)
+
+    # Observability & Security Hardening (Phase 7)
+    METRICS_ENABLED: bool = True
+    METRICS_PATH: str = "/metrics"
+    METRICS_BEARER_TOKEN: SecretStr | None = None
+    TRUSTED_HOSTS: list[str] = Field(
+        default_factory=lambda: ["localhost", "127.0.0.1", "testserver", "backend"]
+    )
+    PROXY_HEADERS_ENABLED: bool = False
+
+    # Optional Opt-In RAG Quality Evaluation (Phase 7, disabled by default)
+    RUN_LLM_QUALITY_EVAL: bool = False
+
     @field_validator("API_V1_PREFIX")
     @classmethod
     def validate_api_prefix(cls, value: str) -> str:
@@ -180,7 +227,12 @@ class Settings(BaseSettings):
         return origins
 
     @field_validator(
-        "QDRANT_API_KEY", "JWT_SECRET_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", mode="before"
+        "QDRANT_API_KEY",
+        "JWT_SECRET_KEY",
+        "GROQ_API_KEY",
+        "GEMINI_API_KEY",
+        "METRICS_BEARER_TOKEN",
+        mode="before",
     )
     @classmethod
     def normalize_optional_secret(cls, value: Any) -> Any:
@@ -188,6 +240,24 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("TRUSTED_HOSTS", mode="before")
+    @classmethod
+    def parse_trusted_hosts(cls, value: Any) -> list[str]:
+        """Parse trusted hosts safely from list, JSON array string, or CSV string."""
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("TRUSTED_HOSTS JSON must be a list of host strings.")
+                return [str(item).strip() for item in parsed if str(item).strip()]
+            return [item.strip() for item in raw.split(",") if item.strip()]
+        raise ValueError("TRUSTED_HOSTS must be a list of strings, JSON array, or CSV.")
 
     @field_validator("COOKIE_DOMAIN", "FASTEMBED_CACHE_PATH", mode="before")
     @classmethod

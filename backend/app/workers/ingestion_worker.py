@@ -10,8 +10,10 @@ from arq.connections import RedisSettings
 
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
+from app.core.metrics import record_ingestion_job, set_worker_jobs_active
 from app.db.mongodb import MongoDBManager
 from app.db.qdrant import QdrantManager
+from app.db.redis import RedisManager
 from app.repositories.documents import DocumentRepository
 from app.repositories.ingestion_jobs import IngestionJobRepository
 from app.services.embeddings.fastembed_provider import FastEmbedProvider
@@ -19,6 +21,7 @@ from app.services.ingestion.pipeline import (
     DocumentIngestionPipeline,
     RetryableIngestionError,
 )
+from app.services.rag.retrieval_cache import RetrievalCache
 from app.services.storage.local import LocalStorageBackend
 from app.services.vector_store.qdrant_store import QdrantVectorStore
 
@@ -45,8 +48,13 @@ async def startup(ctx: dict[str, Any]) -> None:
         timeout_seconds=max(10.0, settings.HEALTH_CHECK_TIMEOUT_SECONDS),
     )
 
+    redis_mgr = RedisManager(
+        url=settings.REDIS_URL or "",
+        timeout_seconds=settings.HEALTH_CHECK_TIMEOUT_SECONDS,
+    )
     await mongodb.connect()
     await qdrant.connect()
+    await redis_mgr.connect()
     if await mongodb.ping():
         await mongodb.ensure_indexes()
 
@@ -68,9 +76,11 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["settings"] = settings
     ctx["mongodb"] = mongodb
     ctx["qdrant"] = qdrant
+    ctx["redis"] = redis_mgr
     ctx["storage"] = storage
     ctx["embedder"] = embedder
     ctx["vector_store"] = vector_store
+    ctx["active_jobs"] = 0
     ctx["worker_id"] = f"{socket.gethostname()}-{os.getpid()}"
     logger.info("arq_ingestion_worker_started", worker_id=ctx["worker_id"])
 
@@ -79,6 +89,9 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     """Cleanly close worker database and vector-store connections."""
     qdrant: QdrantManager | None = ctx.get("qdrant")
     mongodb: MongoDBManager | None = ctx.get("mongodb")
+    redis_mgr: RedisManager | None = ctx.get("redis")
+    if redis_mgr is not None:
+        await redis_mgr.close()
     if qdrant is not None:
         await qdrant.close()
     if mongodb is not None:
@@ -103,13 +116,24 @@ async def process_document_ingestion(ctx: dict[str, Any], *, document_id: str, j
     attempt = int(ctx.get("job_try", 1))
     worker_id = str(ctx.get("worker_id", "arq-worker"))
 
+    ctx["active_jobs"] = int(ctx.get("active_jobs", 0)) + 1
+    set_worker_jobs_active(ctx["active_jobs"])
     try:
+        doc_repo = DocumentRepository(database)
         await pipeline.process(
             document_id=document_id,
             job_id=job_id,
             attempt=attempt,
             worker_id=worker_id,
         )
+        record_ingestion_job("completed")
+        doc = await doc_repo.get_by_id(document_id)
+        if doc is not None:
+            redis_mgr: RedisManager | None = ctx.get("redis")
+            redis_client = redis_mgr.get_client() if redis_mgr is not None else None
+            await RetrievalCache(redis=redis_client, settings=settings).invalidate_collection(
+                user_id=doc.user_id, collection_id=doc.collection_id
+            )
     except RetryableIngestionError as exc:
         defer_seconds = min(60, 5 * attempt)
         logger.warning(
@@ -121,6 +145,12 @@ async def process_document_ingestion(ctx: dict[str, Any], *, document_id: str, j
             error_code=exc.code,
         )
         raise Retry(defer=defer_seconds) from exc
+    except Exception:
+        record_ingestion_job("failed")
+        raise
+    finally:
+        ctx["active_jobs"] = max(0, int(ctx.get("active_jobs", 1)) - 1)
+        set_worker_jobs_active(ctx["active_jobs"])
 
 
 _settings = get_settings()

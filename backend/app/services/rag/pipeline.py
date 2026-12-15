@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 import structlog
 
 from app.core.config import Settings
+from app.core.metrics import record_retrieval_metrics
 from app.models.message import MessageDocument, RetrievalMetadata
 from app.services.embeddings.base import EmbeddingProvider
 from app.services.llm.base import LLMProvider
@@ -169,6 +170,12 @@ class AdaptiveRetrievalPipeline:
             plan=replace(plan, strategy="multi_query", search_queries=corrections, sub_questions=())
             if corrections
             else plan,
+        )
+        record_retrieval_metrics(
+            duration_seconds=max(0.0, time.perf_counter() - total_t0),
+            cache_status="hit" if getattr(search_out, "cache_hit", False) else "miss",
+            dense_count=search_out.dense_candidate_count,
+            sparse_count=search_out.sparse_candidate_count,
         )
         if rankings is not None:
             allowed = set(search_out.searched_document_ids)

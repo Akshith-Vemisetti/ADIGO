@@ -1,6 +1,6 @@
 """Shared pytest fixtures for ADIGO backend tests."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,11 +9,23 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings
+from app.core.rate_limit import reset_local_rate_limits
 from app.main import create_app
 from app.services.embeddings.base import SparseVectorData
 from app.services.ingestion.chunker import OfflineFallbackTokenCounter
+from app.services.llm.resilience import reset_provider_circuit_breakers
 from app.services.storage.local import LocalStorageBackend
 from tests.fakes import InMemoryDatabase
+
+
+@pytest.fixture(autouse=True)
+def _reset_in_memory_guards() -> Iterator[None]:
+    """Ensure in-memory rate limits and circuit breakers do not leak across tests."""
+    reset_local_rate_limits()
+    reset_provider_circuit_breakers()
+    yield
+    reset_local_rate_limits()
+    reset_provider_circuit_breakers()
 
 
 @pytest.fixture

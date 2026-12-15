@@ -1,8 +1,10 @@
 """Protected document upload, status, reprocessing, and deletion API routes."""
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 
-from app.api.dependencies.auth import get_current_user, get_document_service
+from app.api.dependencies.auth import get_app_settings, get_current_user, get_document_service
+from app.core.config import Settings
+from app.core.rate_limit import enforce_upload_rate_limits
 from app.models.document import DocumentStatus
 from app.models.user import UserDocument
 from app.repositories.documents import DocumentSortField
@@ -25,11 +27,17 @@ router = APIRouter(tags=["Documents"])
 )
 async def upload_documents(
     collection_id: str,
+    request: Request,
     files: list[UploadFile] = File(...),
     current_user: UserDocument = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
     document_service: DocumentService = Depends(get_document_service),
 ) -> DocumentUploadResponse:
     """Validate, store, deduplicate, and enqueue uploaded documents for ingestion."""
+    total_bytes = sum(max(0, int(getattr(f, "size", 0) or 0)) for f in files)
+    await enforce_upload_rate_limits(
+        request, user_id=current_user.id, total_bytes=total_bytes, settings=settings
+    )
     return await document_service.upload_documents(
         collection_id=collection_id,
         user_id=current_user.id,
@@ -89,10 +97,15 @@ async def get_document(
 )
 async def reprocess_document(
     document_id: str,
+    request: Request,
     current_user: UserDocument = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
     document_service: DocumentService = Depends(get_document_service),
 ) -> ReprocessResponse:
     """Clear previous vectors and enqueue a fresh ingestion attempt."""
+    await enforce_upload_rate_limits(
+        request, user_id=current_user.id, total_bytes=0, settings=settings
+    )
     return await document_service.reprocess_document(
         document_id=document_id,
         user_id=current_user.id,

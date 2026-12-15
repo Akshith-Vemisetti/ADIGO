@@ -1,5 +1,6 @@
 """Authentication, service, and repository dependency providers."""
 
+import inspect
 from typing import Any
 
 from fastapi import Depends, Request, status
@@ -30,6 +31,7 @@ from app.services.queue import IngestionQueue
 from app.services.rag.hybrid_retriever import HybridRetriever
 from app.services.rag.pipeline import AdaptiveRetrievalPipeline
 from app.services.rag.query_planner import QueryPlanner
+from app.services.rag.retrieval_cache import RetrievalCache
 from app.services.rag.retriever import DenseRetriever
 from app.services.reranking.base import RerankerProvider
 from app.services.storage.base import StorageBackend
@@ -140,6 +142,25 @@ def get_auth_service(
     return AuthService(user_repo=user_repo, session_repo=session_repo, settings=settings)
 
 
+def get_retrieval_cache(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> RetrievalCache:
+    """Provide RetrievalCache backed by the shared Redis client when connected."""
+    redis_manager = getattr(request.app.state, "redis", None)
+    redis_client = None
+    if redis_manager is not None:
+        try:
+            candidate = redis_manager.get_client()
+            if inspect.iscoroutine(candidate):
+                candidate.close()
+            else:
+                redis_client = candidate
+        except RuntimeError:
+            redis_client = None
+    return RetrievalCache(redis=redis_client, settings=settings)
+
+
 def get_collection_service(
     collection_repo: CollectionRepository = Depends(get_collection_repository),
     document_repo: DocumentRepository = Depends(get_document_repository),
@@ -148,6 +169,7 @@ def get_collection_service(
     message_repo: MessageRepository = Depends(get_message_repository),
     storage: StorageBackend = Depends(get_storage_backend),
     vector_store: QdrantVectorStore = Depends(get_vector_store),
+    retrieval_cache: RetrievalCache = Depends(get_retrieval_cache),
 ) -> CollectionService:
     """Provide CollectionService with full Phase 3 & Phase 4 cleanup dependencies."""
     return CollectionService(
@@ -158,6 +180,7 @@ def get_collection_service(
         message_repo=message_repo,
         storage=storage,
         vector_store=vector_store,
+        retrieval_cache=retrieval_cache,
     )
 
 
@@ -171,6 +194,7 @@ def get_document_service(
     vector_store: QdrantVectorStore = Depends(get_vector_store),
     queue: IngestionQueue = Depends(get_ingestion_queue),
     settings: Settings = Depends(get_app_settings),
+    retrieval_cache: RetrievalCache = Depends(get_retrieval_cache),
 ) -> DocumentService:
     """Provide DocumentService instance."""
     return DocumentService(
@@ -183,6 +207,7 @@ def get_document_service(
         vector_store=vector_store,
         queue=queue,
         settings=settings,
+        retrieval_cache=retrieval_cache,
     )
 
 
@@ -204,6 +229,7 @@ def get_conversation_service(
 
 
 def get_chat_service(
+    request: Request,
     document_repo: DocumentRepository = Depends(get_document_repository),
     conversation_repo: ConversationRepository = Depends(get_conversation_repository),
     message_repo: MessageRepository = Depends(get_message_repository),
@@ -211,6 +237,7 @@ def get_chat_service(
     reranker: RerankerProvider | None = Depends(get_reranker_provider),
     vector_store: QdrantVectorStore = Depends(get_vector_store),
     settings: Settings = Depends(get_app_settings),
+    retrieval_cache: RetrievalCache = Depends(get_retrieval_cache),
 ) -> ChatService:
     """Provide ChatService wired with Phase 5 adaptive retrieval & local reranker."""
     retriever = DenseRetriever(
@@ -224,6 +251,7 @@ def get_chat_service(
         embedding_provider=embedding_provider,
         vector_store=vector_store,
         settings=settings,
+        cache=retrieval_cache,
     )
     adaptive_pipeline = AdaptiveRetrievalPipeline(
         query_planner=QueryPlanner(settings),
@@ -232,7 +260,18 @@ def get_chat_service(
         reranker=reranker,
         settings=settings,
     )
-    llm_factory = LLMProviderFactory(settings)
+    redis_manager = getattr(request.app.state, "redis", None)
+    redis_client = None
+    if redis_manager is not None:
+        try:
+            candidate = redis_manager.get_client()
+            if inspect.iscoroutine(candidate):
+                candidate.close()
+            else:
+                redis_client = candidate
+        except RuntimeError:
+            redis_client = None
+    llm_factory = LLMProviderFactory(settings, redis=redis_client)
     return ChatService(
         conversation_repo=conversation_repo,
         message_repo=message_repo,

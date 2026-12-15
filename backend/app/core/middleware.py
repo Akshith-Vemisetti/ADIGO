@@ -7,6 +7,8 @@ import uuid
 import structlog
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.metrics import record_http_request
+
 REQUEST_ID_HEADER = "X-Request-ID"
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -65,7 +67,15 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive, send_with_request_id)
         finally:
-            duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            elapsed = time.perf_counter() - start_time
+            duration_ms = round(elapsed * 1000, 2)
+            route_obj = scope.get("route")
+            route_template = getattr(route_obj, "path", None) or (
+                path
+                if path in {"/metrics", "/api/v1/health/live", "/api/v1/health/ready"}
+                else "/unmatched"
+            )
+            record_http_request(method, str(route_template), status_code, elapsed)
             logger.info(
                 "http_request",
                 method=method,
@@ -74,3 +84,36 @@ class RequestContextMiddleware:
                 duration_ms=duration_ms,
             )
             structlog.contextvars.clear_contextvars()
+
+
+class SecurityHeadersMiddleware:
+    """Attach safe HTTP security headers to all responses."""
+
+    def __init__(self, app: ASGIApp, *, enable_hsts: bool = False) -> None:
+        self.app = app
+        self.enable_hsts = enable_hsts
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers.extend(
+                    [
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"x-frame-options", b"DENY"),
+                        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+                        (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+                    ]
+                )
+                if self.enable_hsts:
+                    headers.append(
+                        (b"strict-transport-security", b"max-age=31536000; includeSubDomains")
+                    )
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)

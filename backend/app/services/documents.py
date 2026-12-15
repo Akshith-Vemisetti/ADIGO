@@ -31,6 +31,7 @@ from app.services.ingestion.validator import (
     validate_upload_metadata,
 )
 from app.services.queue import IngestionQueue
+from app.services.rag.retrieval_cache import RetrievalCache
 from app.services.storage.base import StorageBackend
 from app.services.vector_store.qdrant_store import QdrantVectorStore
 
@@ -62,6 +63,7 @@ class DocumentService:
         vector_store: QdrantVectorStore,
         queue: IngestionQueue,
         settings: Settings,
+        retrieval_cache: RetrievalCache | None = None,
     ) -> None:
         self._collections = collection_repo
         self._documents = document_repo
@@ -72,6 +74,7 @@ class DocumentService:
         self._vector_store = vector_store
         self._queue = queue
         self._settings = settings
+        self._retrieval_cache = retrieval_cache
 
     def _chunking_snapshot(self) -> ChunkingConfigSnapshot:
         return ChunkingConfigSnapshot(
@@ -412,6 +415,10 @@ class DocumentService:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             ) from exc
 
+        if self._retrieval_cache is not None:
+            await self._retrieval_cache.invalidate_collection(
+                user_id=user_id, collection_id=claimed.collection_id
+            )
         logger.info(
             "document_reprocess_queued", user_id=user_id, document_id=claimed.id, job_id=job.id
         )
@@ -461,6 +468,10 @@ class DocumentService:
             await self._messages.mark_citations_source_deleted(
                 user_id=user_id,
                 document_id=doc.id,
+            )
+        if self._retrieval_cache is not None:
+            await self._retrieval_cache.invalidate_collection(
+                user_id=user_id, collection_id=doc.collection_id
             )
         deleted = await self._documents.delete_for_user(document_id=doc.id, user_id=user_id)
 

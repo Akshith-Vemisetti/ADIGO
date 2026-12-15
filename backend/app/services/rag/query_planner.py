@@ -219,7 +219,45 @@ class QueryPlanner:
         t0 = time.perf_counter()
         cleaned_question = " ".join(original_question.strip().split())
 
-        if not self._settings.QUERY_PLANNING_ENABLED:
+        if (
+            not self._settings.QUERY_PLANNING_ENABLED
+            or self._settings.QUERY_PLANNER_POLICY == "disabled"
+        ):
+            return _fallback_plan(
+                original_question=cleaned_question,
+                planning_latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                used_fallback=False,
+            )
+
+        from app.services.rag.call_policy import evaluate_planner_policy
+
+        policy_decision = evaluate_planner_policy(
+            settings=self._settings,
+            question=cleaned_question,
+            recent_history=recent_history,
+            summary=summary,
+        )
+        logger.info(
+            "call_policy_decision",
+            request_id=request_id,
+            conversation_id=conversation_id,
+            stage="planner",
+            policy_mode=policy_decision.effective_mode,
+            execute_llm=policy_decision.execute_llm,
+            reason=policy_decision.reason,
+        )
+        if not policy_decision.execute_llm:
+            if policy_decision.reason == "planner_no_retrieval_short_circuit":
+                return QueryPlan(
+                    intent="conversational",
+                    standalone_query=cleaned_question,
+                    strategy="no_retrieval",
+                    search_queries=(),
+                    sub_questions=(),
+                    rewritten=False,
+                    used_fallback=False,
+                    planning_latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                )
             return _fallback_plan(
                 original_question=cleaned_question,
                 planning_latency_ms=round((time.perf_counter() - t0) * 1000, 2),

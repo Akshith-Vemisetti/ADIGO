@@ -736,9 +736,12 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     expect(await screen.findByTestId('chat-error-banner')).toHaveTextContent(
       'PROVIDER_RATE_LIMITED',
     );
+    expect(screen.getByTestId('retry-failed-message-button')).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Switch to Gemini 3.5 Flash-Lite/i }),
     ).toBeInTheDocument();
+    expect(screen.getByText('Phase 7 Build')).toBeInTheDocument();
+    expect(screen.getByText('Production Hardening')).toBeInTheDocument();
 
     // Stop generation mid-stream
     streamMode = 'slow_hang';

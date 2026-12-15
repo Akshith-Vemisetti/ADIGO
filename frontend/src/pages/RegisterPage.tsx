@@ -20,15 +20,22 @@ const registerSchema = z
       .trim()
       .min(1, 'Full name is required.')
       .max(100, 'Full name must be 100 characters or fewer.'),
-    email: z.string().trim().email('Please enter a valid email address.'),
+    email: z
+      .string()
+      .trim()
+      .max(320, 'Email must be 320 characters or fewer.')
+      .pipe(z.email('Please enter a valid email address.')),
     password: z
       .string()
       .min(8, 'Password must be at least 8 characters.')
       .max(128, 'Password must be 128 characters or fewer.'),
-    confirmPassword: z.string().min(1, 'Please confirm your password.'),
+    confirmPassword: z
+      .string()
+      .min(1, 'Please confirm your password.')
+      .max(128, 'Password must be 128 characters or fewer.'),
   })
   .refine((data) => data.password === data.confirmPassword, {
-    message: 'Passwords do not match.',
+    error: 'Passwords do not match.',
     path: ['confirmPassword'],
   });
 

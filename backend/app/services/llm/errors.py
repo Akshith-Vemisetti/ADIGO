@@ -151,6 +151,14 @@ def normalize_provider_exception(
             retryable=True,
         )
 
+    if "jsondecodeerror" in exc_name or "validationerror" in exc_name or "malformed" in lowered:
+        return NormalizedLLMError(
+            code="PROVIDER_MALFORMED_RESPONSE",
+            message=f"{provider_name} returned a malformed response. Please retry.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            retryable=False,
+        )
+
     return NormalizedLLMError(
         code="GENERATION_FAILED",
         message=f"{provider_name} failed to generate a response. Please retry or switch models.",

@@ -1,18 +1,21 @@
 """FastAPI application factory and lifespan management."""
 
 import asyncio
+import hmac
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.metrics import registry as metrics_registry
+from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 from app.db.mongodb import MongoDBManager
 from app.db.qdrant import QdrantManager
 from app.db.redis import RedisManager
@@ -155,13 +158,19 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         cache_dir=settings.FASTEMBED_CACHE_PATH,
     )
 
+    if settings.TRUSTED_HOSTS:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        enable_hsts=settings.APP_ENV == "production" and bool(settings.COOKIE_SECURE),
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["X-Request-ID"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        expose_headers=["X-Request-ID", "Retry-After"],
     )
     app.add_middleware(
         RequestContextMiddleware,
@@ -171,6 +180,29 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     register_exception_handlers(app, debug=bool(settings.DEBUG))
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+
+    if settings.METRICS_ENABLED:
+        metrics_path = (
+            settings.METRICS_PATH
+            if settings.METRICS_PATH.startswith("/")
+            else f"/{settings.METRICS_PATH}"
+        )
+
+        @app.get(metrics_path, include_in_schema=False)
+        async def prometheus_metrics(request: Request) -> Response:
+            token_secret = settings.METRICS_BEARER_TOKEN
+            if token_secret is not None:
+                expected = token_secret.get_secret_value().strip()
+                auth_header = request.headers.get("authorization", "")
+                provided = (
+                    auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+                )
+                if not expected or not hmac.compare_digest(provided, expected):
+                    return Response(status_code=status.HTTP_401_UNAUTHORIZED)
+            return Response(
+                content=metrics_registry.render_prometheus(),
+                media_type="text/plain; version=0.0.4; charset=utf-8",
+            )
 
     return app
 

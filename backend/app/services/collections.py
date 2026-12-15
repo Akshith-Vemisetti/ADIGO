@@ -19,6 +19,7 @@ from app.schemas.collection import (
     UpdateCollectionRequest,
 )
 from app.schemas.common import PaginationMeta
+from app.services.rag.retrieval_cache import RetrievalCache
 from app.services.storage.base import StorageBackend
 from app.services.vector_store.qdrant_store import QdrantVectorStore
 
@@ -38,6 +39,7 @@ class CollectionService:
         message_repo: MessageRepository | None = None,
         storage: StorageBackend | None = None,
         vector_store: QdrantVectorStore | None = None,
+        retrieval_cache: RetrievalCache | None = None,
     ) -> None:
         self._collections = collection_repo
         self._documents = document_repo
@@ -46,6 +48,7 @@ class CollectionService:
         self._messages = message_repo
         self._storage = storage
         self._vector_store = vector_store
+        self._retrieval_cache = retrieval_cache
 
     async def create_collection(
         self, *, user_id: str, payload: CreateCollectionRequest
@@ -157,6 +160,10 @@ class CollectionService:
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 ) from exc
 
+        if self._retrieval_cache is not None:
+            await self._retrieval_cache.invalidate_collection(
+                user_id=user_id, collection_id=collection_id
+            )
         if self._documents is not None:
             docs = await self._documents.list_all_in_collection_for_user(
                 user_id=user_id,

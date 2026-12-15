@@ -15,6 +15,14 @@ from langgraph.errors import NodeCancelledError
 from langgraph.graph import END, START, StateGraph
 
 from app.core.config import Settings
+from app.core.metrics import (
+    record_abstention,
+    record_answer_revision,
+    record_chat_turn,
+    record_citation_validation_failure,
+    record_corrective_retrieval,
+    record_workflow_node_duration,
+)
 from app.models.conversation import ConversationDocument
 from app.models.message import MessageDocument, TokenUsage
 from app.repositories.conversations import ConversationRepository
@@ -22,6 +30,10 @@ from app.repositories.messages import MessageRepository
 from app.services.ingestion.chunker import TokenCounter
 from app.services.llm.base import LLMProvider, LLMStreamChunk
 from app.services.llm.errors import NormalizedLLMError
+from app.services.rag.call_policy import (
+    evaluate_grader_policy,
+    evaluate_verifier_policy,
+)
 from app.services.rag.fusion import RankedRetrievalList
 from app.services.rag.guards import (
     GRADE,
@@ -96,6 +108,7 @@ class Workflow:
         self.disconnect = disconnect
         self.flags: list[str] = []
         self.times: dict[str, float] = {}
+        self.call_policy_reasons: dict[str, dict[str, object]] = {}
         self.answer = ""
         self.usage: TokenUsage | None = None
         self.result: PipelineOutcome | None = None
@@ -257,8 +270,41 @@ Omit secrets and citations. Plain text only."""
         }
 
     async def grade(self, s: AdaptiveRAGState) -> dict[str, Any]:
-        if not self.cfg.EVIDENCE_GRADING_ENABLED:
+        policy_decision = evaluate_grader_policy(
+            settings=self.cfg,
+            question=s["question"],
+            plan=s["plan"],
+            outcome=s["outcome"],
+            conversation=self.c,
+            attempts=s["attempts"],
+        )
+        self.call_policy_reasons["grader"] = {
+            "execute_llm": policy_decision.execute_llm,
+            "reason": policy_decision.reason,
+            "mode": policy_decision.effective_mode,
+        }
+        log.info(
+            "call_policy_decision",
+            run_id=self.run_id,
+            conversation_id=self.c.id,
+            stage="grader",
+            policy_mode=policy_decision.effective_mode,
+            execute_llm=policy_decision.execute_llm,
+            reason=policy_decision.reason,
+        )
+        if policy_decision.effective_mode == "disabled":
             return {"route": "build"}
+        if not policy_decision.execute_llm:
+            return {
+                "grade": Grade(
+                    decision="sufficient",
+                    supported_aspects=["factual_answer"],
+                    missing_aspects=[],
+                    corrective_queries=[],
+                ),
+                "corrections": (),
+                "route": "build",
+            }
         data = self.evidence(s)
         data["coverage_checks"] = warnings_for(s["outcome"])
         data["filtered"] = bool(self.c.selected_document_ids)
@@ -303,6 +349,7 @@ Omit secrets and citations. Plain text only."""
         return {"grade": g, "corrections": queries, "route": route}
 
     async def refine(self, s: AdaptiveRAGState) -> dict[str, Any]:
+        record_corrective_retrieval("triggered")
         return {"attempts": s["attempts"] + 1}
 
     async def build(self, s: AdaptiveRAGState) -> dict[str, Any]:
@@ -370,7 +417,32 @@ Omit secrets and citations. Plain text only."""
             revision_instructions="Cite every claim using only supplied source numbers.",
         )
         if answer:
-            if self.cfg.ANSWER_VERIFICATION_ENABLED:
+            policy_decision = evaluate_verifier_policy(
+                settings=self.cfg,
+                question=s["question"],
+                answer=answer,
+                plan=s["plan"],
+                outcome=s["outcome"],
+                conversation=self.c,
+                grade=s.get("grade"),
+                attempts=s["attempts"],
+                revisions=s["revisions"],
+            )
+            self.call_policy_reasons["verifier"] = {
+                "execute_llm": policy_decision.execute_llm,
+                "reason": policy_decision.reason,
+                "mode": policy_decision.effective_mode,
+            }
+            log.info(
+                "call_policy_decision",
+                run_id=self.run_id,
+                conversation_id=self.c.id,
+                stage="verifier",
+                policy_mode=policy_decision.effective_mode,
+                execute_llm=policy_decision.execute_llm,
+                reason=policy_decision.reason,
+            )
+            if policy_decision.execute_llm:
                 try:
                     verdict = await judge(
                         self.provider,
@@ -384,8 +456,11 @@ Omit secrets and citations. Plain text only."""
                     verdict = Verdict(decision="unsupported")
             else:
                 verdict = Verdict(decision="valid")
+        if not answer and s["answer"]:
+            record_citation_validation_failure()
         route = "finish" if verdict.decision == "valid" else "abstain"
         if verdict.decision == "revisable" and s["revisions"] < self.cfg.MAX_ANSWER_REVISIONS:
+            record_answer_revision("triggered")
             route = "revise"
         return {"answer": answer, "verdict": verdict, "route": route}
 
@@ -423,8 +498,12 @@ Omit secrets and citations. Plain text only."""
             else "supported"
         )
         if "verdict" in s:
+            verifier_disabled = (
+                not self.cfg.ANSWER_VERIFICATION_ENABLED
+                or self.cfg.ANSWER_VERIFIER_POLICY == "disabled"
+            )
             meta.answer_verification_result = (
-                s["verdict"].decision if self.cfg.ANSWER_VERIFICATION_ENABLED else "citations_only"
+                "citations_only" if verifier_disabled else s["verdict"].decision
             )
             meta.citation_validation_passed = bool(self.answer)
         meta.degraded_flags.extend(self.flags)
@@ -432,6 +511,23 @@ Omit secrets and citations. Plain text only."""
         meta.standalone_query = None
         meta.generated_query_count = len({r.query_id for r in s["rankings"]})
         self.result = replace(out, insufficient_evidence=not self.answer)
+        if s["attempts"] > 0:
+            record_corrective_retrieval(
+                "succeeded"
+                if meta.evidence_grade == "sufficient"
+                else (meta.evidence_grade or "other")
+            )
+        if s["revisions"] > 0:
+            record_answer_revision("valid" if self.answer else "failed")
+        if not self.answer:
+            record_abstention(
+                "scope_changed"
+                if "document_scope_changed" in self.flags
+                else "private_or_unsafe"
+                if PRIVATE.search(s["question"])
+                else "insufficient_evidence"
+            )
+        record_chat_turn(self.c.provider, meta.final_decision or "other")
         return {"route": "end"}
 
     def node(
@@ -447,6 +543,7 @@ Omit secrets and citations. Plain text only."""
             ms = round((time.perf_counter() - start) * 1000, 2)
             key = name or fn.__name__
             self.times[key] = round(self.times.get(key, 0) + ms, 2)
+            record_workflow_node_duration(key, ms / 1000.0)
             log.info(
                 "workflow_stage",
                 run_id=self.run_id,

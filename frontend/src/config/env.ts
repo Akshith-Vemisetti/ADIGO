@@ -1,3 +1,5 @@
+import { envConfigSchema } from '@/schemas/bounded';
+
 const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1';
 
 function resolveApiBaseUrl(): string {
@@ -6,6 +8,6 @@ function resolveApiBaseUrl(): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
-export const env = {
+export const env = envConfigSchema.parse({
   apiBaseUrl: resolveApiBaseUrl(),
-} as const;
+});

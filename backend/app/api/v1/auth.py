@@ -9,6 +9,7 @@ from app.api.dependencies.auth import get_app_settings, get_auth_service, get_cu
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.core.middleware import REQUEST_ID_HEADER
+from app.core.rate_limit import enforce_auth_rate_limit
 from app.core.security import validate_trusted_origin
 from app.models.user import UserDocument
 from app.schemas.auth import (
@@ -65,9 +66,18 @@ def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
 )
 async def register(
     payload: RegisterRequest,
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> UserResponse:
     """Create a new user account and return safe user metadata."""
+    if not settings.PUBLIC_REGISTRATION_ENABLED:
+        raise AppError(
+            code="REGISTRATION_DISABLED",
+            message="Public registration is disabled on this deployment.",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    await enforce_auth_rate_limit(request, settings, action="register")
     return await auth_service.register(payload)
 
 
@@ -85,6 +95,7 @@ async def login(
     auth_service: AuthService = Depends(get_auth_service),
 ) -> AuthTokenResponse:
     """Verify credentials, return a short-lived access JWT, and set HttpOnly refresh cookie."""
+    await enforce_auth_rate_limit(request, settings, action="login")
     user_agent = request.headers.get("user-agent")
     token_response, refresh_token, refresh_expires_at = await auth_service.login(
         payload, user_agent=user_agent
@@ -111,6 +122,7 @@ async def refresh_session(
     auth_service: AuthService = Depends(get_auth_service),
 ) -> Response | AuthTokenResponse:
     """Rotate the HttpOnly refresh cookie and return a fresh short-lived access JWT."""
+    await enforce_auth_rate_limit(request, settings, action="refresh")
     validate_trusted_origin(request, settings)
     raw_refresh = request.cookies.get(settings.REFRESH_COOKIE_NAME)
     user_agent = request.headers.get("user-agent")
@@ -178,6 +190,7 @@ async def logout_all(
     auth_service: AuthService = Depends(get_auth_service),
 ) -> LogoutAllResponse:
     """Revoke every active refresh session owned by the authenticated user."""
+    await enforce_auth_rate_limit(request, settings, action="logout_all")
     validate_trusted_origin(request, settings)
     revoked_count = await auth_service.logout_all(current_user)
     _clear_refresh_cookie(response, settings)

@@ -1,0 +1,139 @@
+name: ADIGO CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+
+      - name: Install Python dependencies
+        run: uv sync --frozen --all-extras
+
+      - name: Ruff lint check
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Mypy type check
+        run: uv run mypy app tests
+
+      - name: Run pytest with fake providers
+        env:
+          APP_ENV: test
+        run: uv run pytest -v
+
+  frontend:
+    name: Frontend Lint, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Prettier format check
+        run: npm run format:check
+
+      - name: Run Vitest suite
+        run: npm run test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Run npm audit (high/critical advisory)
+        continue-on-error: true
+        run: npm audit --audit-level=high
+
+  security-and-containers:
+    name: Secret Scan, Compose Validation & Docker Builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan tracked files for secret patterns
+        run: |
+          if git grep -nE '(gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' -- ':!.env.example' ':!.env.production.example' ':!backend/tests/*' ':!.github/workflows/ci.yml'; then
+            echo "Potential secret detected in tracked files."
+            exit 1
+          fi
+          echo "Secret pattern scan passed."
+
+      - name: Validate development docker-compose.yml
+        run: docker compose config -q
+
+      - name: Validate production docker-compose.prod.yml
+        env:
+          DOMAIN_NAME: example.invalid
+          CORS_ORIGINS: '["https://example.invalid"]'
+          FRONTEND_URL: https://example.invalid
+          TRUSTED_HOSTS: '["example.invalid","backend"]'
+          JWT_SECRET_KEY: ci-validation-placeholder-only-32-bytes-long
+          GROQ_API_KEY: gsk_ci_placeholder_not_real
+          GEMINI_API_KEY: AIza_ci_placeholder_not_real
+        run: docker compose -f docker-compose.prod.yml config -q
+
+      - name: Set up QEMU for ARM64 check
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend Docker image (amd64 + arm64 check, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build production frontend Docker image (amd64 + arm64 check, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile.prod
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

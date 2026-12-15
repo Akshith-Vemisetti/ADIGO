@@ -50,6 +50,7 @@ async def test_routes(name: str) -> None:
 )
 async def test_grading_unavailable(failure: str | Exception) -> None:
     case = Scenario("direct")
+    case.settings.LLM_CALL_POLICY = "always"
     case.fail = failure
     await case.run()
     assert not case.drafts and not case.flow.answer
@@ -78,6 +79,7 @@ async def test_semantic_revision(draft: str) -> None:
 
 async def test_unverifiable_fails_closed() -> None:
     case = Scenario("direct")
+    case.settings.LLM_CALL_POLICY = "always"
     case.verdicts = ["revisable", "unsupported"]
     await case.run()
     assert case.drafts == 2 and not case.flow.answer
@@ -206,6 +208,7 @@ async def test_correction_disabled() -> None:
 
 async def test_verifier_timeout() -> None:
     case = Scenario("direct")
+    case.settings.LLM_CALL_POLICY = "always"
     from unittest.mock import patch
 
     with patch(
@@ -230,6 +233,7 @@ async def test_conflict_metadata_normalization_and_no_corrective_loop() -> None:
     import json
 
     case = Scenario("conflict")
+    case.settings.LLM_CALL_POLICY = "always"
     # Simulate provider returning partial + empty supported_aspects when conflict_detected=True
     case.provider.complete_chat = AsyncMock(
         side_effect=[

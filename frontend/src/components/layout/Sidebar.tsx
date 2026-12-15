@@ -92,8 +92,8 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         </nav>
 
         <div className="border-t border-border p-4">
-          <p className="text-xs font-medium text-muted-foreground">Phase 6 Build</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground/80">Corrective Agentic RAG</p>
+          <p className="text-xs font-medium text-muted-foreground">Phase 7 Build</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground/80">Production Hardening</p>
         </div>
       </aside>
     </>

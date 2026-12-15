@@ -214,8 +214,44 @@ npm run test:e2e   # Requires Docker stack running on localhost:5173 & localhost
 3. **Phase 3 – Document Upload & Ingestion** *(Completed)*
 4. **Phase 4 – Basic Grounded RAG** *(Completed)*
 5. **Phase 5 – Advanced Retrieval** *(Completed: follow-up query rewriting, intent classification, multi-query, decomposition, hybrid dense + sparse BM25 + RRF, MMR diversification, local FastEmbed MiniLM reranking)*
-6. **Phase 6 – LangGraph Intelligence & Guardrails** *(Next)*
-7. **Phase 7 – Evaluation & Observability**
-8. **Phase 8 – UI Refinement & Complete Product Experience**
-9. **Phase 9 – Testing, Security & Optimization**
-10. **Phase 10 – Deployment & Portfolio Preparation**
+6. **Phase 6 – LangGraph Intelligence & Guardrails** *(Completed: corrective agentic RAG, evidence grading, answer verification, bounded revision, citation gating)*
+7. **Phase 7 – Free-Tier Optimization, Observability, Security, CI/CD & Deployment Preparation** *(Completed)*
+8. **Phase 8 – Cloud Deployment** *(Planned — requires manual approval)*
+
+---
+
+## Phase 7 Architecture & Hardening
+
+See [deploy/README.md](deploy/README.md) for the full production deployment, ARM64 compatibility, backup/restore, upgrade, and rollback guide.
+
+### Adaptive Provider-Call Policy
+- Controlled via `LLM_CALL_POLICY`, `QUERY_PLANNER_POLICY`, `EVIDENCE_GRADER_POLICY`, and `ANSWER_VERIFIER_POLICY` (`adaptive` default, `always`, or `disabled` where safe).
+- **Planner fast path**: Simple standalone factual questions (no pronouns, no comparisons, no multi-part clauses, no memory dependency) skip the LLM planner call.
+- **Grader fast path**: Skipped only when deterministic checks confirm tenant/collection/selected-document scope, non-empty provenance, entity/lexical coverage, no potential numeric conflict, and no prompt-injection signal.
+- **Verifier fast path**: Skipped only when deterministic citation validation passes, prose segments are cited with source overlap, and no conflict, partial evidence, corrective retrieval, revision, selected-document filter, or injection signal exists.
+- Reduces controlled Phase 6 provider calls from **3.92/turn** (47 calls) to **2.58/turn** (31 calls) while preserving 100% answerability classification, abstention, citation validity, and aspect coverage.
+
+### Redis Retrieval Cache
+- Caches only retrieval-stage ranked lists (`RETRIEVAL_CACHE_ENABLED=true`, `RETRIEVAL_CACHE_TTL_SECONDS=300`, `RETRIEVAL_CACHE_VERSION=phase7-v1`) — never generated answers or degraded results.
+- Keys are SHA-256 digests of `user_id`, `collection_id`, collection revision token, sorted `selected_document_ids`, normalized queries, and retrieval config (no raw document text or API keys).
+- Automatically invalidated via collection revision bump on document ingestion completion, reprocessing, document deletion, and collection deletion. Fails open if Redis is unavailable.
+
+### Public Quota, Rate Limits & Provider Resilience
+- Redis-backed rate limits protect `/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout-all`, document uploads/reprocessing, and chat streaming, returning HTTP `429` with `Retry-After`.
+- Configurable `PUBLIC_REGISTRATION_ENABLED`, `DEMO_MODE_ENABLED`, per-user minute/day chat limits, upload count/byte limits, and per-provider daily call budgets (`GROQ_DAILY_CALL_BUDGET`, `GEMINI_DAILY_CALL_BUDGET`).
+- Auth rate limiting uses a bounded in-memory fallback when Redis is unavailable.
+- Provider resilience (`ResilientLLMProvider`) adds bounded exponential backoff with jitter, `Retry-After` respect, and per-provider circuit breakers without ever auto-switching between Groq and Gemini.
+
+### Observability & Security
+- Cardinality-safe Prometheus metrics at `METRICS_PATH=/metrics` (protected by reverse proxy in production and optional `METRICS_BEARER_TOKEN`).
+- Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS in production) and `TrustedHostMiddleware`.
+- Non-root containers (`appuser` for backend/worker, `node` for dev frontend, `nginx-unprivileged` for prod frontend).
+
+### Evaluation & CI/CD
+- Deterministic evaluations: `uv run python scripts/eval_retrieval_quality.py`, `uv run python scripts/eval_phase6.py`, and `uv run python scripts/load_test.py`.
+- Opt-in custom RAGAS-inspired quality evaluation (`RUN_LLM_QUALITY_EVAL=false` by default, not the official `ragas` package): `uv run python scripts/eval_rag_quality.py` (uses deterministic offline evaluator by default; never runs in CI).
+- GitHub Actions CI (`.github/workflows/ci.yml`) runs Ruff, Mypy, Pytest (fake providers), ESLint, Prettier, Vitest, Vite build, secret scan, Compose validation, and multi-arch Docker build checks without live LLM calls.
+
+### Known Limitations
+- In-process circuit breakers and fallback auth rate-limit counters are per-worker-process when running multiple Uvicorn workers.
+- ARM64 local Docker Buildx verification depends on host QEMU/Buildx availability; CI validates `linux/amd64,linux/arm64` builds.
