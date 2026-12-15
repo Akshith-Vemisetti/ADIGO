@@ -93,6 +93,24 @@ class Settings(BaseSettings):
     INGESTION_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
     INGESTION_JOB_TIMEOUT_SECONDS: int = Field(default=300, ge=30, le=3600)
 
+    # Cloud LLM Providers, Basic Dense Retrieval & Chat History (Phase 4)
+    DEFAULT_LLM_PROVIDER: Literal["groq", "gemini"] = "groq"
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GROQ_API_KEY: SecretStr | None = None
+    GEMINI_API_KEY: SecretStr | None = None
+    LLM_TEMPERATURE: float = Field(default=0.1, ge=0.0, le=2.0)
+    LLM_MAX_OUTPUT_TOKENS: int = Field(default=1200, ge=64, le=8192)
+    LLM_TIMEOUT_SECONDS: float = Field(default=60.0, gt=1.0, le=300.0)
+
+    RETRIEVAL_TOP_K: int = Field(default=8, ge=1, le=50)
+    FINAL_CONTEXT_CHUNKS: int = Field(default=6, ge=1, le=20)
+    MAX_CONTEXT_TOKENS: int = Field(default=4500, ge=256, le=32000)
+    MIN_RETRIEVAL_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
+
+    CHAT_HISTORY_MAX_MESSAGES: int = Field(default=8, ge=0, le=50)
+    CHAT_HISTORY_MAX_TOKENS: int = Field(default=2000, ge=128, le=16000)
+
     @field_validator("API_V1_PREFIX")
     @classmethod
     def validate_api_prefix(cls, value: str) -> str:
@@ -129,7 +147,9 @@ class Settings(BaseSettings):
             raise ValueError("Wildcard '*' in CORS_ORIGINS is incompatible with credentials.")
         return origins
 
-    @field_validator("QDRANT_API_KEY", "JWT_SECRET_KEY", mode="before")
+    @field_validator(
+        "QDRANT_API_KEY", "JWT_SECRET_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", mode="before"
+    )
     @classmethod
     def normalize_optional_secret(cls, value: Any) -> Any:
         """Treat empty string secrets as None."""
@@ -210,6 +230,8 @@ class Settings(BaseSettings):
             raise ValueError("CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_SIZE_TOKENS.")
         if self.CHUNK_SIZE_TOKENS > self.MODEL_MAX_TOKENS:
             raise ValueError("CHUNK_SIZE_TOKENS cannot exceed MODEL_MAX_TOKENS.")
+        if self.FINAL_CONTEXT_CHUNKS > self.RETRIEVAL_TOP_K:
+            raise ValueError("FINAL_CONTEXT_CHUNKS cannot exceed RETRIEVAL_TOP_K.")
 
         return self
 
@@ -245,6 +267,23 @@ class Settings(BaseSettings):
     def max_docx_uncompressed_bytes(self) -> int:
         """Maximum allowed decompressed DOCX archive payload size."""
         return self.MAX_DOCX_UNCOMPRESSED_SIZE_MB * 1024 * 1024
+
+    @property
+    def has_any_llm_provider(self) -> bool:
+        """Return True when at least one approved cloud LLM provider key is set."""
+        return self.is_provider_configured("groq") or self.is_provider_configured("gemini")
+
+    def is_provider_configured(self, provider: str) -> bool:
+        """Return True if the specified approved provider has a non-empty API key."""
+        if provider == "groq":
+            return self.GROQ_API_KEY is not None and bool(
+                self.GROQ_API_KEY.get_secret_value().strip()
+            )
+        if provider == "gemini":
+            return self.GEMINI_API_KEY is not None and bool(
+                self.GEMINI_API_KEY.get_secret_value().strip()
+            )
+        return False
 
 
 @lru_cache(maxsize=1)

@@ -8,8 +8,10 @@ from fastapi import status
 
 from app.core.exceptions import AppError
 from app.repositories.collections import CollectionRepository, SortField
+from app.repositories.conversations import ConversationRepository
 from app.repositories.documents import DocumentRepository
 from app.repositories.ingestion_jobs import IngestionJobRepository
+from app.repositories.messages import MessageRepository
 from app.schemas.collection import (
     CollectionListResponse,
     CollectionResponse,
@@ -32,12 +34,16 @@ class CollectionService:
         *,
         document_repo: DocumentRepository | None = None,
         job_repo: IngestionJobRepository | None = None,
+        conversation_repo: ConversationRepository | None = None,
+        message_repo: MessageRepository | None = None,
         storage: StorageBackend | None = None,
         vector_store: QdrantVectorStore | None = None,
     ) -> None:
         self._collections = collection_repo
         self._documents = document_repo
         self._jobs = job_repo
+        self._conversations = conversation_repo
+        self._messages = message_repo
         self._storage = storage
         self._vector_store = vector_store
 
@@ -165,6 +171,21 @@ class CollectionService:
                     user_id=user_id,
                 )
             await self._documents.delete_all_in_collection(
+                user_id=user_id,
+                collection_id=collection_id,
+            )
+
+        if self._conversations is not None:
+            if self._messages is not None:
+                conversation_ids = await self._conversations.list_ids_by_collection(
+                    user_id=user_id,
+                    collection_id=collection_id,
+                )
+                await self._messages.delete_by_conversation_ids(
+                    conversation_ids=conversation_ids,
+                    user_id=user_id,
+                )
+            await self._conversations.delete_by_collection(
                 user_id=user_id,
                 collection_id=collection_id,
             )

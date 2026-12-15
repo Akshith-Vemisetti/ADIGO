@@ -99,4 +99,40 @@ async def ensure_mongodb_indexes(database: AsyncDatabase[dict[str, Any]]) -> Non
         ]
     )
 
+    await database["conversations"].create_indexes(
+        [
+            IndexModel(
+                [("user_id", ASCENDING), ("collection_id", ASCENDING), ("updated_at", DESCENDING)],
+                name="idx_conversations_user_collection_updated",
+            ),
+            IndexModel(
+                [("user_id", ASCENDING), ("last_message_at", DESCENDING)],
+                name="idx_conversations_user_last_message",
+            ),
+            IndexModel(
+                [("user_id", ASCENDING), ("created_at", DESCENDING)],
+                name="idx_conversations_user_created",
+            ),
+        ]
+    )
+
+    await database["messages"].create_indexes(
+        [
+            IndexModel(
+                [("conversation_id", ASCENDING), ("created_at", ASCENDING)],
+                name="idx_messages_conversation_created",
+            ),
+            IndexModel(
+                [("user_id", ASCENDING), ("conversation_id", ASCENDING)],
+                name="idx_messages_user_conversation",
+            ),
+            IndexModel(
+                [("conversation_id", ASCENDING), ("client_message_id", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"client_message_id": {"$type": "string"}},
+                name="uq_messages_conversation_client_id",
+            ),
+        ]
+    )
+
     logger.info("mongodb_indexes_ensured")

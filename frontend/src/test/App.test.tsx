@@ -134,6 +134,20 @@ const server = setupServer(
     });
   }),
 
+  http.get(`${API_BASE}/conversations`, () => {
+    return HttpResponse.json({
+      items: [],
+      pagination: {
+        page: 1,
+        page_size: 6,
+        total: 0,
+        total_pages: 0,
+        has_next: false,
+        has_prev: false,
+      },
+    });
+  }),
+
   http.get(`${API_BASE}/collections/:id/documents`, () => {
     return HttpResponse.json({
       items: [],

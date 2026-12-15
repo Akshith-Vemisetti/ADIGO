@@ -139,6 +139,29 @@ class DocumentRepository:
         docs = await cursor.to_list(length=None)
         return [DocumentRecord.from_mongo(doc) for doc in docs]
 
+    async def list_completed_in_collection_for_user(
+        self,
+        *,
+        user_id: str,
+        collection_id: str,
+        document_ids: list[str] | None = None,
+    ) -> list[DocumentRecord]:
+        """Return completed documents owned by user_id inside collection_id."""
+        query: dict[str, Any] = {
+            "user_id": user_id,
+            "collection_id": collection_id,
+            "status": "completed",
+        }
+        if document_ids is not None:
+            oids = [parse_object_id(doc_id) for doc_id in document_ids]
+            valid_oids = [oid for oid in oids if oid is not None]
+            if len(valid_oids) != len(document_ids):
+                return []
+            query["_id"] = {"$in": valid_oids}
+        cursor = self._collection.find(query)
+        docs = await cursor.to_list(length=None)
+        return [DocumentRecord.from_mongo(doc) for doc in docs]
+
     async def get_by_id_for_user(self, *, document_id: str, user_id: str) -> DocumentRecord | None:
         """Fetch a document only if it belongs to user_id."""
         oid = parse_object_id(document_id)

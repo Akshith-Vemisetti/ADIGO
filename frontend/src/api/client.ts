@@ -53,7 +53,10 @@ export interface ApiRequestOptions extends RequestInit {
   skipRefresh?: boolean;
 }
 
-export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+export async function authenticatedFetch(
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<Response> {
   const { auth = true, skipRefresh = false, ...init } = options;
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${env.apiBaseUrl}${normalizedPath}`;
@@ -103,17 +106,29 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     }
   }
 
+  return response;
+}
+
+export async function parseErrorResponse(response: Response): Promise<ApiError> {
+  const contentType = response.headers.get('content-type') ?? '';
+  const isJson = contentType.includes('application/json');
+  const data: unknown = isJson ? await response.json().catch(() => null) : null;
+  return parseErrorEnvelope(data, response.status);
+}
+
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const response = await authenticatedFetch(path, options);
+
   if (response.status === 204) {
     return undefined as T;
+  }
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
   }
 
   const contentType = response.headers.get('content-type') ?? '';
   const isJson = contentType.includes('application/json');
   const data: unknown = isJson ? await response.json().catch(() => null) : null;
-
-  if (!response.ok) {
-    throw parseErrorEnvelope(data, response.status);
-  }
-
   return data as T;
 }

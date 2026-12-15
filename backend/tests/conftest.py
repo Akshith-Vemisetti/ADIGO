@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings
 from app.main import create_app
+from app.services.ingestion.chunker import OfflineFallbackTokenCounter
 from app.services.storage.local import LocalStorageBackend
 from tests.fakes import InMemoryDatabase
 
@@ -32,6 +33,8 @@ def test_settings(tmp_path: Path) -> Settings:
         COOKIE_SECURE=False,
         COOKIE_SAMESITE="lax",
         STORAGE_LOCAL_ROOT=str(tmp_path / "uploads"),
+        GROQ_API_KEY="unit-test-only-groq-placeholder",
+        GEMINI_API_KEY="unit-test-only-gemini-placeholder",
     )
 
 
@@ -51,6 +54,7 @@ def mock_qdrant_client() -> AsyncMock:
     client.create_payload_index = AsyncMock(return_value=True)
     client.upsert = AsyncMock(return_value=None)
     client.delete = AsyncMock(return_value=None)
+    client.query_points = AsyncMock(return_value=MagicMock(points=[]))
     return client
 
 
@@ -90,6 +94,11 @@ def app_instance(
 
     app.state.storage = LocalStorageBackend(test_settings.STORAGE_LOCAL_ROOT)
     app.state.ingestion_queue = mock_ingestion_queue
+
+    mock_embedder = MagicMock()
+    mock_embedder.embed_query = AsyncMock(return_value=[0.01] * 384)
+    mock_embedder.get_token_counter = MagicMock(return_value=OfflineFallbackTokenCounter())
+    app.state.embedding_provider = mock_embedder
 
     return app
 

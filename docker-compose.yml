@@ -38,6 +38,18 @@ x-backend-env: &backend-env
   MODEL_MAX_TOKENS: ${MODEL_MAX_TOKENS:-512}
   INGESTION_MAX_ATTEMPTS: ${INGESTION_MAX_ATTEMPTS:-3}
   INGESTION_JOB_TIMEOUT_SECONDS: ${INGESTION_JOB_TIMEOUT_SECONDS:-300}
+  DEFAULT_LLM_PROVIDER: ${DEFAULT_LLM_PROVIDER:-groq}
+  GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+  LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
+  LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-1200}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+  RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-8}
+  FINAL_CONTEXT_CHUNKS: ${FINAL_CONTEXT_CHUNKS:-6}
+  MAX_CONTEXT_TOKENS: ${MAX_CONTEXT_TOKENS:-4500}
+  MIN_RETRIEVAL_SCORE: ${MIN_RETRIEVAL_SCORE:-0.25}
+  CHAT_HISTORY_MAX_MESSAGES: ${CHAT_HISTORY_MAX_MESSAGES:-8}
+  CHAT_HISTORY_MAX_TOKENS: ${CHAT_HISTORY_MAX_TOKENS:-2000}
 
 services:
   mongodb:
@@ -101,6 +113,8 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
     environment:
       <<: *backend-env
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     volumes:
       - ./backend/app:/app/app
       - uploads_data:/data/uploads
@@ -136,6 +150,8 @@ services:
     restart: unless-stopped
     environment:
       <<: *backend-env
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     volumes:
       - ./backend/app:/app/app
       - uploads_data:/data/uploads

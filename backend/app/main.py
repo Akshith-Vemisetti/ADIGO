@@ -16,6 +16,7 @@ from app.core.middleware import RequestContextMiddleware
 from app.db.mongodb import MongoDBManager
 from app.db.qdrant import QdrantManager
 from app.db.redis import RedisManager
+from app.services.embeddings.fastembed_provider import FastEmbedProvider
 from app.services.queue import ArqIngestionQueue
 from app.services.storage.local import LocalStorageBackend
 
@@ -29,6 +30,21 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("application_starting", version="0.1.0", environment=settings.APP_ENV)
+
+        if not settings.has_any_llm_provider:
+            if settings.APP_ENV in {"staging", "production"}:
+                logger.error(
+                    "startup_failed_no_llm_provider",
+                    detail="At least one approved LLM provider key must be configured.",
+                )
+                raise RuntimeError(
+                    "At least one approved LLM provider key (GROQ_API_KEY or GEMINI_API_KEY) "
+                    "must be configured for non-dev environments."
+                )
+            logger.warning(
+                "no_llm_provider_configured",
+                detail="Set GROQ_API_KEY or GEMINI_API_KEY to enable grounded chat.",
+            )
 
         mongodb = MongoDBManager(
             url=settings.MONGODB_URL or "",
@@ -50,6 +66,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         )
         storage = LocalStorageBackend(settings.STORAGE_LOCAL_ROOT)
         ingestion_queue = ArqIngestionQueue(settings.REDIS_URL or "redis://localhost:6379/0")
+        embedding_provider = FastEmbedProvider(
+            dense_model_name=settings.DENSE_EMBEDDING_MODEL,
+            dense_dimensions=settings.DENSE_EMBEDDING_DIMENSIONS,
+            sparse_model_name=settings.SPARSE_EMBEDDING_MODEL,
+            cache_dir=settings.FASTEMBED_CACHE_PATH,
+        )
 
         app.state.settings = settings
         app.state.mongodb = mongodb
@@ -57,6 +79,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         app.state.redis = redis
         app.state.storage = storage
         app.state.ingestion_queue = ingestion_queue
+        app.state.embedding_provider = embedding_provider
 
         await mongodb.connect()
         await qdrant.connect()
@@ -74,7 +97,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             await ingestion_queue.connect()
 
         if mongo_ok and qdrant_ok and redis_ok:
-            logger.info("application_started", readiness="ready")
+            logger.info(
+                "application_started",
+                readiness="ready",
+                groq_configured=settings.is_provider_configured("groq"),
+                gemini_configured=settings.is_provider_configured("gemini"),
+            )
         else:
             logger.warning(
                 "application_started_degraded",
@@ -110,6 +138,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.storage = LocalStorageBackend(settings.STORAGE_LOCAL_ROOT)
     app.state.ingestion_queue = ArqIngestionQueue(settings.REDIS_URL or "redis://localhost:6379/0")
+    app.state.embedding_provider = FastEmbedProvider(
+        dense_model_name=settings.DENSE_EMBEDDING_MODEL,
+        dense_dimensions=settings.DENSE_EMBEDDING_DIMENSIONS,
+        sparse_model_name=settings.SPARSE_EMBEDDING_MODEL,
+        cache_dir=settings.FASTEMBED_CACHE_PATH,
+    )
 
     app.add_middleware(
         CORSMiddleware,

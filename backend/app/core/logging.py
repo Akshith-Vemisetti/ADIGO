@@ -1,6 +1,7 @@
 """Structured logging configuration using structlog."""
 
 import logging
+import re
 import sys
 from typing import Any
 
@@ -14,6 +15,8 @@ _SENSITIVE_KEYS = frozenset(
         "authorization",
         "api_key",
         "qdrant_api_key",
+        "groq_api_key",
+        "gemini_api_key",
         "token",
         "secret",
         "mongodb_url",
@@ -21,17 +24,36 @@ _SENSITIVE_KEYS = frozenset(
     }
 )
 
+_SECRET_VALUE_PATTERNS = (
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE),
+    re.compile(r"([?&](?:key|api_key|token)=)[^&\s]+", re.IGNORECASE),
+    re.compile(r"\bgsk_[A-Za-z0-9]{10,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z\-_]{10,}\b"),
+)
+
+
+def redact_sensitive_text(value: str) -> str:
+    """Redact API key patterns, bearer credentials, and query key params from text."""
+    sanitized = value
+    sanitized = _SECRET_VALUE_PATTERNS[0].sub(r"\1[REDACTED]", sanitized)
+    sanitized = _SECRET_VALUE_PATTERNS[1].sub(r"\1[REDACTED]", sanitized)
+    sanitized = _SECRET_VALUE_PATTERNS[2].sub("[REDACTED]", sanitized)
+    sanitized = _SECRET_VALUE_PATTERNS[3].sub("[REDACTED]", sanitized)
+    return sanitized
+
 
 def _redact_sensitive_fields(
     _: Any, __: str, event_dict: structlog.types.EventDict
 ) -> structlog.types.EventDict:
-    """Redact known sensitive keys if passed to a structured log call."""
+    """Redact known sensitive keys or secret-like values if passed to a structured log call."""
     for key in list(event_dict.keys()):
         lowered = key.lower()
         if lowered in _SENSITIVE_KEYS or any(
             marker in lowered for marker in ("password", "secret", "api_key", "authorization")
         ):
             event_dict[key] = "[REDACTED]"
+        elif isinstance(event_dict[key], str):
+            event_dict[key] = redact_sensitive_text(event_dict[key])
     return event_dict
 
 
@@ -87,8 +109,9 @@ def configure_logging(settings: Settings) -> None:
         uv_logger.handlers.clear()
         uv_logger.propagate = True
 
-    # Suppress uvicorn default access log so our RequestContextMiddleware emits structured logs
+    # Suppress uvicorn default access log and httpx request URL logs
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     structlog.contextvars.clear_contextvars()
     structlog.contextvars.bind_contextvars(

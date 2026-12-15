@@ -13,14 +13,21 @@ from app.db.mongodb import MongoDBManager
 from app.db.qdrant import QdrantManager
 from app.models.user import UserDocument
 from app.repositories.collections import CollectionRepository
+from app.repositories.conversations import ConversationRepository
 from app.repositories.documents import DocumentRepository
 from app.repositories.ingestion_jobs import IngestionJobRepository
+from app.repositories.messages import MessageRepository
 from app.repositories.refresh_sessions import RefreshSessionRepository
 from app.repositories.users import UserRepository
 from app.services.auth import AuthService
+from app.services.chat import ChatService
 from app.services.collections import CollectionService
+from app.services.conversations import ConversationService
 from app.services.documents import DocumentService
+from app.services.embeddings.base import EmbeddingProvider
+from app.services.llm.factory import LLMProviderFactory
 from app.services.queue import IngestionQueue
+from app.services.rag.retriever import DenseRetriever
 from app.services.storage.base import StorageBackend
 from app.services.vector_store.qdrant_store import QdrantVectorStore
 
@@ -46,6 +53,11 @@ def get_storage_backend(request: Request) -> StorageBackend:
 def get_ingestion_queue(request: Request) -> IngestionQueue:
     """Return the configured IngestionQueue stored on FastAPI app.state."""
     return request.app.state.ingestion_queue  # type: ignore[no-any-return]
+
+
+def get_embedding_provider(request: Request) -> EmbeddingProvider:
+    """Return the shared EmbeddingProvider stored on FastAPI app.state."""
+    return request.app.state.embedding_provider  # type: ignore[no-any-return]
 
 
 def get_vector_store(
@@ -96,6 +108,20 @@ def get_ingestion_job_repository(
     return IngestionJobRepository(database)
 
 
+def get_conversation_repository(
+    database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+) -> ConversationRepository:
+    """Provide a ConversationRepository bound to the active database."""
+    return ConversationRepository(database)
+
+
+def get_message_repository(
+    database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+) -> MessageRepository:
+    """Provide a MessageRepository bound to the active database."""
+    return MessageRepository(database)
+
+
 def get_auth_service(
     user_repo: UserRepository = Depends(get_user_repository),
     session_repo: RefreshSessionRepository = Depends(get_refresh_session_repository),
@@ -109,14 +135,18 @@ def get_collection_service(
     collection_repo: CollectionRepository = Depends(get_collection_repository),
     document_repo: DocumentRepository = Depends(get_document_repository),
     job_repo: IngestionJobRepository = Depends(get_ingestion_job_repository),
+    conversation_repo: ConversationRepository = Depends(get_conversation_repository),
+    message_repo: MessageRepository = Depends(get_message_repository),
     storage: StorageBackend = Depends(get_storage_backend),
     vector_store: QdrantVectorStore = Depends(get_vector_store),
 ) -> CollectionService:
-    """Provide CollectionService with full Phase 3 cleanup dependencies."""
+    """Provide CollectionService with full Phase 3 & Phase 4 cleanup dependencies."""
     return CollectionService(
         collection_repo=collection_repo,
         document_repo=document_repo,
         job_repo=job_repo,
+        conversation_repo=conversation_repo,
+        message_repo=message_repo,
         storage=storage,
         vector_store=vector_store,
     )
@@ -126,6 +156,8 @@ def get_document_service(
     collection_repo: CollectionRepository = Depends(get_collection_repository),
     document_repo: DocumentRepository = Depends(get_document_repository),
     job_repo: IngestionJobRepository = Depends(get_ingestion_job_repository),
+    conversation_repo: ConversationRepository = Depends(get_conversation_repository),
+    message_repo: MessageRepository = Depends(get_message_repository),
     storage: StorageBackend = Depends(get_storage_backend),
     vector_store: QdrantVectorStore = Depends(get_vector_store),
     queue: IngestionQueue = Depends(get_ingestion_queue),
@@ -136,9 +168,54 @@ def get_document_service(
         collection_repo=collection_repo,
         document_repo=document_repo,
         job_repo=job_repo,
+        conversation_repo=conversation_repo,
+        message_repo=message_repo,
         storage=storage,
         vector_store=vector_store,
         queue=queue,
+        settings=settings,
+    )
+
+
+def get_conversation_service(
+    collection_repo: CollectionRepository = Depends(get_collection_repository),
+    document_repo: DocumentRepository = Depends(get_document_repository),
+    conversation_repo: ConversationRepository = Depends(get_conversation_repository),
+    message_repo: MessageRepository = Depends(get_message_repository),
+    settings: Settings = Depends(get_app_settings),
+) -> ConversationService:
+    """Provide ConversationService instance."""
+    return ConversationService(
+        collection_repo=collection_repo,
+        document_repo=document_repo,
+        conversation_repo=conversation_repo,
+        message_repo=message_repo,
+        settings=settings,
+    )
+
+
+def get_chat_service(
+    document_repo: DocumentRepository = Depends(get_document_repository),
+    conversation_repo: ConversationRepository = Depends(get_conversation_repository),
+    message_repo: MessageRepository = Depends(get_message_repository),
+    embedding_provider: EmbeddingProvider = Depends(get_embedding_provider),
+    vector_store: QdrantVectorStore = Depends(get_vector_store),
+    settings: Settings = Depends(get_app_settings),
+) -> ChatService:
+    """Provide ChatService instance."""
+    retriever = DenseRetriever(
+        document_repo=document_repo,
+        embedding_provider=embedding_provider,
+        vector_store=vector_store,
+        settings=settings,
+    )
+    llm_factory = LLMProviderFactory(settings)
+    return ChatService(
+        conversation_repo=conversation_repo,
+        message_repo=message_repo,
+        retriever=retriever,
+        embedding_provider=embedding_provider,
+        llm_factory=llm_factory,
         settings=settings,
     )
 

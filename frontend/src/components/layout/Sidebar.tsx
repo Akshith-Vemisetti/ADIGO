@@ -1,4 +1,4 @@
-import { BookOpen, LayoutDashboard, MessageSquare, X } from 'lucide-react';
+import { BookOpen, LayoutDashboard, X } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
@@ -8,25 +8,22 @@ interface SidebarProps {
   onClose: () => void;
 }
 
-const navItems = [
+interface SidebarNavItem {
+  to: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+}
+
+const navItems: SidebarNavItem[] = [
   {
     to: '/',
     label: 'Dashboard',
     icon: LayoutDashboard,
-    disabled: false,
   },
   {
     to: '/#collections',
     label: 'Knowledge Collections',
     icon: BookOpen,
-    disabled: false,
-  },
-  {
-    to: '/chat',
-    label: 'Research Chat',
-    icon: MessageSquare,
-    disabled: true,
-    phaseHint: 'Phase 4',
   },
 ];
 
@@ -72,24 +69,6 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         <nav className="flex-1 space-y-1 p-3">
           {navItems.map((item) => {
             const Icon = item.icon;
-            if (item.disabled) {
-              return (
-                <div
-                  key={item.label}
-                  aria-disabled="true"
-                  className="flex items-center justify-between rounded-lg px-3 py-2 text-sm text-muted-foreground/70"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4" />
-                    {item.label}
-                  </span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium">
-                    {item.phaseHint}
-                  </span>
-                </div>
-              );
-            }
-
             return (
               <NavLink
                 key={item.label}
@@ -113,9 +92,9 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         </nav>
 
         <div className="border-t border-border p-4">
-          <p className="text-xs font-medium text-muted-foreground">Phase 2 Build</p>
+          <p className="text-xs font-medium text-muted-foreground">Phase 4 Build</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground/80">
-            Auth &amp; Knowledge Collections
+            Grounded RAG &amp; Citations
           </p>
         </div>
       </aside>

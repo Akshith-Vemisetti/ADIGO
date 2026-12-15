@@ -13,9 +13,25 @@ from pymongo.errors import DuplicateKeyError
 from app.models.user import ensure_utc
 
 
+def _resolve_field(doc: dict[str, Any], key: str) -> Any:
+    if "." not in key:
+        return doc.get(key)
+    head, tail = key.split(".", 1)
+    container = doc.get(head)
+    if isinstance(container, list):
+        return [item.get(tail) for item in container if isinstance(item, dict) and tail in item]
+    if isinstance(container, dict):
+        return _resolve_field(container, tail)
+    return None
+
+
 def _matches_filter(doc: dict[str, Any], query: dict[str, Any]) -> bool:
     for key, expected in query.items():
-        actual = doc.get(key)
+        actual = _resolve_field(doc, key)
+        if "." in key and isinstance(doc.get(key.split(".", 1)[0]), list):
+            if not isinstance(actual, list) or expected not in actual:
+                return False
+            continue
         if isinstance(expected, dict):
             if "$gt" in expected:
                 rhs = expected["$gt"]
@@ -25,8 +41,14 @@ def _matches_filter(doc: dict[str, Any], query: dict[str, Any]) -> bool:
                 rhs_val = ensure_utc(rhs) if isinstance(rhs, datetime) else rhs
                 if not (lhs > rhs_val):
                     return False
-            if "$gte" in expected and (actual is None or not (actual >= expected["$gte"])):
-                return False
+            if "$gte" in expected:
+                rhs = expected["$gte"]
+                if actual is None:
+                    return False
+                lhs = ensure_utc(actual) if isinstance(actual, datetime) else actual
+                rhs_val = ensure_utc(rhs) if isinstance(rhs, datetime) else rhs
+                if not (lhs >= rhs_val):
+                    return False
             if "$ne" in expected and actual == expected["$ne"]:
                 return False
             if "$in" in expected and actual not in expected["$in"]:
@@ -37,19 +59,47 @@ def _matches_filter(doc: dict[str, Any], query: dict[str, Any]) -> bool:
                 flags = re.IGNORECASE if "i" in str(expected.get("$options", "")) else 0
                 if not re.search(str(expected["$regex"]), actual, flags):
                     return False
+        elif isinstance(actual, list) and not isinstance(expected, list):
+            if expected not in actual:
+                return False
         else:
             if actual != expected:
                 return False
     return True
 
 
-def _apply_update(doc: dict[str, Any], update: dict[str, Any]) -> None:
+def _apply_update(
+    doc: dict[str, Any],
+    update: dict[str, Any],
+    array_filters: list[dict[str, Any]] | None = None,
+) -> None:
     if "$set" in update:
         for key, val in update["$set"].items():
-            doc[key] = deepcopy(val)
+            if ".$[" in key and array_filters:
+                prefix, rest = key.split(".$[", 1)
+                identifier, field = rest.split("].", 1)
+                items = doc.get(prefix)
+                if isinstance(items, list):
+                    filter_cond: dict[str, Any] = {}
+                    for af in array_filters:
+                        for af_key, af_val in af.items():
+                            if af_key.startswith(f"{identifier}."):
+                                filter_cond[af_key.split(".", 1)[1]] = af_val
+                    for item in items:
+                        if isinstance(item, dict) and all(
+                            item.get(fk) == fv for fk, fv in filter_cond.items()
+                        ):
+                            item[field] = deepcopy(val)
+            else:
+                doc[key] = deepcopy(val)
     if "$inc" in update:
         for key, delta in update["$inc"].items():
             doc[key] = int(doc.get(key, 0)) + int(delta)
+    if "$pull" in update:
+        for key, pull_val in update["$pull"].items():
+            items = doc.get(key)
+            if isinstance(items, list):
+                doc[key] = [item for item in items if item != pull_val]
 
 
 class InMemoryCursor:
@@ -103,6 +153,8 @@ class InMemoryCollection:
             if doc.get("status") == "deleting":
                 continue
             key_tuple = tuple(doc.get(f) for f in fields)
+            if any(part is None for part in key_tuple):
+                continue
             if any(
                 existing.get("status") != "deleting"
                 and tuple(existing.get(f) for f in fields) == key_tuple
@@ -118,7 +170,10 @@ class InMemoryCollection:
                 return deepcopy(doc)
         return None
 
-    def find(self, query: dict[str, Any]) -> InMemoryCursor:
+    def find(
+        self, query: dict[str, Any], projection: dict[str, int] | None = None
+    ) -> InMemoryCursor:
+        del projection
         matched = [deepcopy(doc) for doc in self._docs if _matches_filter(doc, query)]
         return InMemoryCursor(matched)
 
@@ -139,19 +194,29 @@ class InMemoryCollection:
                 return deepcopy(doc) if return_document == ReturnDocument.AFTER else before
         return None
 
-    async def update_one(self, query: dict[str, Any], update: dict[str, Any]) -> SimpleNamespace:
+    async def update_one(
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any],
+        array_filters: list[dict[str, Any]] | None = None,
+    ) -> SimpleNamespace:
         for idx, doc in enumerate(self._docs):
             if _matches_filter(doc, query):
-                _apply_update(doc, update)
+                _apply_update(doc, update, array_filters=array_filters)
                 self._docs[idx] = doc
                 return SimpleNamespace(matched_count=1, modified_count=1)
         return SimpleNamespace(matched_count=0, modified_count=0)
 
-    async def update_many(self, query: dict[str, Any], update: dict[str, Any]) -> SimpleNamespace:
+    async def update_many(
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any],
+        array_filters: list[dict[str, Any]] | None = None,
+    ) -> SimpleNamespace:
         modified = 0
         for idx, doc in enumerate(self._docs):
             if _matches_filter(doc, query):
-                _apply_update(doc, update)
+                _apply_update(doc, update, array_filters=array_filters)
                 self._docs[idx] = doc
                 modified += 1
         return SimpleNamespace(matched_count=modified, modified_count=modified)
@@ -181,6 +246,10 @@ class InMemoryDatabase:
                 compound_unique=(("user_id", "collection_id", "checksum_sha256"),)
             ),
             "ingestion_jobs": InMemoryCollection(),
+            "conversations": InMemoryCollection(),
+            "messages": InMemoryCollection(
+                compound_unique=(("conversation_id", "client_message_id"),)
+            ),
         }
 
     def __getitem__(self, name: str) -> InMemoryCollection:

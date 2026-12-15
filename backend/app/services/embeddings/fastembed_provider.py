@@ -55,7 +55,7 @@ class FastEmbedProvider(EmbeddingProvider):
     def dense_dimensions(self) -> int:
         return self._dense_dimensions
 
-    def _ensure_models_loaded(self) -> tuple[TextEmbedding, SparseTextEmbedding]:
+    def _ensure_dense_model_loaded(self) -> TextEmbedding:
         if self._dense_model is None:
             logger.info(
                 "loading_fastembed_dense_model",
@@ -66,6 +66,10 @@ class FastEmbedProvider(EmbeddingProvider):
                 model_name=self._dense_model_name,
                 cache_dir=self._cache_dir,
             )
+        return self._dense_model
+
+    def _ensure_models_loaded(self) -> tuple[TextEmbedding, SparseTextEmbedding]:
+        dense_model = self._ensure_dense_model_loaded()
         if self._sparse_model is None:
             logger.info(
                 "loading_fastembed_sparse_model",
@@ -76,7 +80,7 @@ class FastEmbedProvider(EmbeddingProvider):
                 model_name=self._sparse_model_name,
                 cache_dir=self._cache_dir,
             )
-        return self._dense_model, self._sparse_model
+        return dense_model, self._sparse_model
 
     def get_token_counter(self) -> TokenCounter:
         """Return the BGE HuggingFace tokenizer bundled with the loaded FastEmbed model."""
@@ -84,7 +88,7 @@ class FastEmbedProvider(EmbeddingProvider):
             return self._token_counter
 
         try:
-            dense_model, _ = self._ensure_models_loaded()
+            dense_model = self._ensure_dense_model_loaded()
             inner: Any = getattr(dense_model, "model", None)
             tokenizer = getattr(inner, "tokenizer", None)
             if isinstance(tokenizer, Tokenizer):
@@ -147,3 +151,19 @@ class FastEmbedProvider(EmbeddingProvider):
             )
 
         return dense_vectors, sparse_vectors
+
+    def _embed_query_sync(self, query: str) -> list[float]:
+        dense_model = self._ensure_dense_model_loaded()
+        embeddings = list(dense_model.query_embed(query))
+        return [float(x) for x in embeddings[0].tolist()]
+
+    async def embed_query(self, query: str) -> list[float]:
+        """Generate a dense query vector using only the local BGE dense model."""
+        vector = await asyncio.to_thread(self._embed_query_sync, query)
+        if len(vector) != self._dense_dimensions:
+            raise IngestionError(
+                "EMBEDDING_DIMENSION_MISMATCH",
+                f"Expected {self._dense_dimensions} query dimensions, got {len(vector)}.",
+                retryable=False,
+            )
+        return vector

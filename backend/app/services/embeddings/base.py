@@ -46,3 +46,8 @@ class EmbeddingProvider(ABC):
         self, texts: list[str]
     ) -> tuple[list[list[float]], list[SparseVectorData]]:
         """Generate aligned dense and sparse vectors for document chunk texts."""
+
+    async def embed_query(self, query: str) -> list[float]:
+        """Generate a dense query vector for similarity retrieval."""
+        dense_vectors, _ = await self.embed_documents([query])
+        return dense_vectors[0]

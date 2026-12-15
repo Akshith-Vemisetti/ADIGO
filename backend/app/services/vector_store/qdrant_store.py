@@ -1,4 +1,6 @@
-"""Qdrant vector store manager for Phase 3 chunk indexing and tenant-scoped cleanup."""
+"""Qdrant vector store manager for chunk indexing, dense retrieval, and cleanup."""
+
+from dataclasses import dataclass
 
 import structlog
 from qdrant_client import AsyncQdrantClient
@@ -13,6 +15,24 @@ logger = structlog.get_logger("app.services.vector_store.qdrant")
 DENSE_VECTOR_NAME = "dense"
 SPARSE_VECTOR_NAME = "sparse"
 PAYLOAD_INDEX_FIELDS: tuple[str, ...] = ("user_id", "collection_id", "document_id", "file_type")
+
+
+@dataclass(frozen=True, slots=True)
+class DenseSearchHit:
+    """Single tenant-isolated dense vector hit returned from Qdrant."""
+
+    chunk_id: str
+    document_id: str
+    user_id: str
+    collection_id: str
+    source_name: str
+    file_type: str
+    page_number: int | None
+    section: str | None
+    chunk_index: int
+    text: str
+    token_count: int
+    score: float
 
 
 class QdrantVectorStore:
@@ -175,3 +195,93 @@ class QdrantVectorStore:
             ),
             wait=True,
         )
+
+    async def search_dense(
+        self,
+        *,
+        user_id: str,
+        collection_id: str,
+        allowed_document_ids: list[str],
+        query_vector: list[float],
+        limit: int,
+        score_threshold: float,
+    ) -> list[DenseSearchHit]:
+        """Search named dense vector exclusively within authenticated user/collection/doc scope."""
+        if not allowed_document_ids or limit <= 0:
+            return []
+        if not await self._client.collection_exists(self._collection_name):
+            return []
+
+        query_filter = models.Filter(
+            must=[
+                models.FieldCondition(
+                    key="user_id",
+                    match=models.MatchValue(value=user_id),
+                ),
+                models.FieldCondition(
+                    key="collection_id",
+                    match=models.MatchValue(value=collection_id),
+                ),
+                models.FieldCondition(
+                    key="document_id",
+                    match=models.MatchAny(any=allowed_document_ids),
+                ),
+            ]
+        )
+
+        response = await self._client.query_points(
+            collection_name=self._collection_name,
+            query=query_vector,
+            using=DENSE_VECTOR_NAME,
+            query_filter=query_filter,
+            limit=limit,
+            score_threshold=score_threshold,
+            with_payload=True,
+            with_vectors=False,
+        )
+
+        hits: list[DenseSearchHit] = []
+        for point in response.points:
+            payload = point.payload or {}
+            # Defense-in-depth tenant assertion
+            if (
+                str(payload.get("user_id", "")) != user_id
+                or str(payload.get("collection_id", "")) != collection_id
+            ):
+                continue
+            doc_id = str(payload.get("document_id", ""))
+            if doc_id not in allowed_document_ids:
+                continue
+
+            file_type = str(payload.get("file_type", "")).lower()
+            raw_page = payload.get("page_number")
+            page_number = (
+                int(raw_page) if file_type == "pdf" and isinstance(raw_page, (int, float)) else None
+            )
+            raw_section = payload.get("section")
+            section = (
+                str(raw_section).strip()
+                if isinstance(raw_section, str) and raw_section.strip()
+                else None
+            )
+            text = str(payload.get("text", "")).strip()
+            if not text:
+                continue
+
+            hits.append(
+                DenseSearchHit(
+                    chunk_id=str(payload.get("chunk_id") or point.id),
+                    document_id=doc_id,
+                    user_id=user_id,
+                    collection_id=collection_id,
+                    source_name=str(payload.get("source_name", "document")),
+                    file_type=file_type,
+                    page_number=page_number,
+                    section=section,
+                    chunk_index=int(payload.get("chunk_index", 0)),
+                    text=text,
+                    token_count=int(payload.get("token_count", 0)),
+                    score=float(point.score),
+                )
+            )
+        return hits

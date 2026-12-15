@@ -11,8 +11,10 @@ from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.models.document import ChunkingConfigSnapshot, DocumentStatus
 from app.repositories.collections import CollectionRepository
+from app.repositories.conversations import ConversationRepository
 from app.repositories.documents import DocumentRepository, DocumentSortField
 from app.repositories.ingestion_jobs import IngestionJobRepository
+from app.repositories.messages import MessageRepository
 from app.schemas.common import PaginationMeta
 from app.schemas.document import (
     DocumentListResponse,
@@ -54,6 +56,8 @@ class DocumentService:
         collection_repo: CollectionRepository,
         document_repo: DocumentRepository,
         job_repo: IngestionJobRepository,
+        conversation_repo: ConversationRepository | None = None,
+        message_repo: MessageRepository | None = None,
         storage: StorageBackend,
         vector_store: QdrantVectorStore,
         queue: IngestionQueue,
@@ -62,6 +66,8 @@ class DocumentService:
         self._collections = collection_repo
         self._documents = document_repo
         self._jobs = job_repo
+        self._conversations = conversation_repo
+        self._messages = message_repo
         self._storage = storage
         self._vector_store = vector_store
         self._queue = queue
@@ -445,6 +451,17 @@ class DocumentService:
 
         await self._storage.delete(doc.storage_key)
         await self._jobs.delete_by_document(document_id=doc.id, user_id=user_id)
+        if self._conversations is not None:
+            await self._conversations.remove_document_from_filters(
+                user_id=user_id,
+                collection_id=doc.collection_id,
+                document_id=doc.id,
+            )
+        if self._messages is not None:
+            await self._messages.mark_citations_source_deleted(
+                user_id=user_id,
+                document_id=doc.id,
+            )
         deleted = await self._documents.delete_for_user(document_id=doc.id, user_id=user_id)
 
         if deleted and not was_already_deleting:

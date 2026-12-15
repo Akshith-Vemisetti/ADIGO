@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/hooks/useAuth';
+import { useRecentConversationsQuery } from '@/hooks/useChat';
 import { useCollectionsQuery } from '@/hooks/useCollections';
 import { useReadinessHealth } from '@/hooks/useHealth';
 import type { Collection, CollectionSortField } from '@/types/collection';
@@ -56,6 +57,8 @@ export function DashboardPage() {
     search,
     sortBy,
   });
+  const recentConversationsQuery = useRecentConversationsQuery(6);
+  const recentConversations = recentConversationsQuery.data?.items ?? [];
 
   const collections = collectionsQuery.data?.items ?? [];
   const pagination = collectionsQuery.data?.pagination;
@@ -321,20 +324,44 @@ export function DashboardPage() {
               <MessageSquareText className="h-4 w-4 text-primary" />
               Recent Conversations
             </CardTitle>
-            <Badge variant="secondary">Phase 4</Badge>
           </div>
           <CardDescription>
             Grounded multi-turn research threads with source citations.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/30 px-6 py-8 text-center">
-            <MessageSquareText className="h-7 w-7 text-muted-foreground/60" />
-            <p className="mt-2.5 text-sm font-medium text-foreground">No conversations yet</p>
-            <p className="mt-1 max-w-xs text-xs text-muted-foreground">
-              Document ingestion arrives in Phase 3, followed by grounded chat in Phase 4.
-            </p>
-          </div>
+          {recentConversationsQuery.isPending ? (
+            <div className="space-y-2">
+              <div className="h-12 animate-pulse rounded-lg bg-muted" />
+              <div className="h-12 animate-pulse rounded-lg bg-muted" />
+            </div>
+          ) : recentConversations.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/30 px-6 py-8 text-center">
+              <MessageSquareText className="h-7 w-7 text-muted-foreground/60" />
+              <p className="mt-2.5 text-sm font-medium text-foreground">No conversations yet</p>
+              <p className="mt-1 max-w-xs text-xs text-muted-foreground">
+                Open any collection with completed documents to start grounded research chat.
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {recentConversations.map((conv) => (
+                <Link
+                  key={conv.id}
+                  to={`/collections/${conv.collection_id}/chat/${conv.id}`}
+                  className="flex items-center justify-between rounded-xl border border-border bg-background p-3.5 transition-colors hover:border-primary/40 hover:bg-accent/40"
+                >
+                  <div className="min-w-0 pr-2">
+                    <p className="truncate text-sm font-medium text-foreground">{conv.title}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {conv.provider === 'groq' ? 'Groq' : 'Gemini'} · {conv.message_count} msgs
+                    </p>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </Link>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
 

@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Layers,
   Loader2,
+  MessageSquareText,
   Pencil,
   RefreshCw,
   Trash2,
@@ -184,6 +185,12 @@ export function CollectionDetailPage() {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <Link to={`/collections/${collection.id}/chat`}>
+                <Button size="sm" data-testid="open-research-chat-button">
+                  <MessageSquareText className="h-3.5 w-3.5" />
+                  Open Chat
+                </Button>
+              </Link>
               <Button
                 variant="outline"
                 size="sm"
