@@ -81,7 +81,7 @@ def validate_and_extract_citations(
                 excerpt=hit.text,
                 file_type=hit.file_type,
                 source_deleted=False,
-                score=round(float(raw_score), 4) if isinstance(raw_score, (int, float)) else None,
+                score=round(float(raw_score), 4) if isinstance(raw_score, int | float) else None,
             )
         )
 

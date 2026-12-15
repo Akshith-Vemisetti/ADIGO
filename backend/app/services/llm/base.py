@@ -45,9 +45,9 @@ def extract_token_usage(usage_obj: object) -> TokenUsage | None:
     total_tokens = usage_obj.get("total_tokens")
     if input_tokens is None and output_tokens is None and total_tokens is None:
         return None
-    in_int = int(input_tokens) if isinstance(input_tokens, (int, float)) else None
-    out_int = int(output_tokens) if isinstance(output_tokens, (int, float)) else None
-    tot_int = int(total_tokens) if isinstance(total_tokens, (int, float)) else None
+    in_int = int(input_tokens) if isinstance(input_tokens, int | float) else None
+    out_int = int(output_tokens) if isinstance(output_tokens, int | float) else None
+    tot_int = int(total_tokens) if isinstance(total_tokens, int | float) else None
     if tot_int == 0 and in_int == 0 and out_int == 0:
         return None
     return TokenUsage(

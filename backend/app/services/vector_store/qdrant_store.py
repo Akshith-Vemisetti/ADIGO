@@ -243,7 +243,7 @@ class QdrantVectorStore:
             file_type = str(payload.get("file_type", "")).lower()
             raw_page = payload.get("page_number")
             page_number = (
-                int(raw_page) if file_type == "pdf" and isinstance(raw_page, (int, float)) else None
+                int(raw_page) if file_type == "pdf" and isinstance(raw_page, int | float) else None
             )
             raw_section = payload.get("section")
             section = (

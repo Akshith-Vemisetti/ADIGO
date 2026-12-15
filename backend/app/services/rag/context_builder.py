@@ -95,7 +95,7 @@ def build_citation_context(
         rerank_score = getattr(hit, "reranker_score", None)
         if (
             min_reranker_score is not None
-            and isinstance(rerank_score, (int, float))
+            and isinstance(rerank_score, int | float)
             and rerank_score < min_reranker_score
         ):
             continue

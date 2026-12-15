@@ -89,7 +89,7 @@ def normalize_provider_exception(
     http_status = _extract_status_code(exc)
 
     if (
-        isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+        isinstance(exc, TimeoutError | asyncio.TimeoutError)
         or "timeout" in exc_name
         or http_status == 504
     ):

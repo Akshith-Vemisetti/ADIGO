@@ -102,7 +102,7 @@ async def _measure_concurrent(
 async def run_load_test(concurrency: int = 6) -> list[dict[str, Any]]:
     settings = Settings(
         APP_ENV="test",
-        GROQ_API_KEY="gsk_fake_load_test_key_0000000000000000",
+        GROQ_API_KEY="fake-load-test-key",
         RATE_LIMIT_CHAT_USER_PER_MINUTE=500,
         RATE_LIMIT_CHAT_USER_PER_DAY=5000,
         RATE_LIMIT_API_IP_PER_MINUTE=5000,

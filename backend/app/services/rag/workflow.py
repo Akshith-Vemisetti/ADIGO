@@ -118,7 +118,7 @@ class Workflow:
             "rate_limit"
             if isinstance(exc, NormalizedLLMError) and exc.code == "PROVIDER_RATE_LIMITED"
             else "unavailable"
-            if isinstance(exc, (NormalizedLLMError, TimeoutError))
+            if isinstance(exc, NormalizedLLMError | TimeoutError)
             else "invalid"
         )
         self.flags.append(stage + "_" + reason)
