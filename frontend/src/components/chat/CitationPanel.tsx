@@ -1,7 +1,7 @@
 import { AlertTriangle, BookOpenCheck, FileText, Hash, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import type { CitationItem } from '@/types/chat';
 
 interface CitationPanelProps {
@@ -10,6 +10,64 @@ interface CitationPanelProps {
 }
 
 export function CitationPanel({ citation, onClose }: CitationPanelProps) {
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const [isWideScreen, setIsWideScreen] = useState(() => window.innerWidth >= 1440);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsWideScreen(window.innerWidth >= 1440);
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    closeButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab' || isWideScreen) {
+        return;
+      }
+
+      const panel = closeButtonRef.current?.closest('[data-testid="citation-source-panel"]');
+      const focusable = panel?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusable?.length) {
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isWideScreen]);
+
   if (!citation) {
     return null;
   }
@@ -19,19 +77,28 @@ export function CitationPanel({ citation, onClose }: CitationPanelProps) {
   return (
     <aside
       aria-label="Citation source inspector"
+      role={isWideScreen ? 'complementary' : 'dialog'}
+      aria-modal={isWideScreen ? undefined : true}
+      aria-labelledby="citation-panel-title"
       data-testid="citation-source-panel"
-      className="flex h-full w-full flex-col rounded-xl border border-border bg-card shadow-sm lg:w-80 xl:w-96"
+      className="fixed inset-x-3 top-20 bottom-3 z-50 flex min-w-0 flex-col rounded-xl border border-border bg-card shadow-xl sm:inset-x-auto sm:right-6 sm:w-[min(24rem,calc(100vw-3rem))] min-[1440px]:static min-[1440px]:z-auto min-[1440px]:h-full min-[1440px]:w-80! min-[1440px]:shrink-0 min-[1440px]:shadow-sm"
     >
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2">
           <BookOpenCheck className="h-4 w-4 text-primary" />
-          <span className="text-sm font-semibold text-foreground">
+          <span id="citation-panel-title" className="text-sm font-semibold text-foreground">
             Source [{citation.citation_id}]
           </span>
         </div>
-        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close citation panel">
+        <button
+          ref={closeButtonRef}
+          type="button"
+          onClick={onClose}
+          aria-label="Close citation panel"
+          className="rounded-lg p-2 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           <X className="h-4 w-4" />
-        </Button>
+        </button>
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
@@ -64,7 +131,7 @@ export function CitationPanel({ citation, onClose }: CitationPanelProps) {
           <div
             role="status"
             data-testid="citation-source-deleted"
-            className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300"
+            className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning"
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <div>

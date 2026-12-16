@@ -1,14 +1,11 @@
 import {
   AlertCircle,
-  ArrowLeft,
-  Calendar,
   ChevronLeft,
   ChevronRight,
   FileText,
   FolderOpen,
   Layers,
   Loader2,
-  MessageSquareText,
   Pencil,
   RefreshCw,
   Trash2,
@@ -17,6 +14,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { ApiError } from '@/api/client';
+import { CollectionWorkspaceHeader } from '@/components/collections/CollectionWorkspaceHeader';
 import { CreateEditCollectionDialog } from '@/components/collections/CreateEditCollectionDialog';
 import { DeleteCollectionDialog } from '@/components/collections/DeleteCollectionDialog';
 import { DeleteDocumentDialog } from '@/components/documents/DeleteDocumentDialog';
@@ -119,18 +117,18 @@ export function CollectionDetailPage() {
 
     return (
       <div className="mx-auto max-w-5xl space-y-6">
-        <Link to="/">
-          <Button variant="ghost" size="sm">
-            <ArrowLeft className="h-4 w-4" />
-            Back to Dashboard
-          </Button>
+        <Link
+          to="/#collections"
+          className="inline-flex min-h-10 items-center text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Collections
         </Link>
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12 text-center">
             <p className="text-base font-semibold text-foreground" role="alert">
               {message}
             </p>
-            <Link to="/" className="mt-4">
+            <Link to="/#collections" className="mt-4">
               <Button variant="outline">Return to collections</Button>
             </Link>
           </CardContent>
@@ -157,85 +155,44 @@ export function CollectionDetailPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div>
-        <Link to="/">
-          <Button variant="ghost" size="sm">
-            <ArrowLeft className="h-4 w-4" />
-            Back to Dashboard
-          </Button>
-        </Link>
-      </div>
+    <div className="mx-auto max-w-6xl space-y-5">
+      <CollectionWorkspaceHeader
+        collection={collection}
+        activeTab="documents"
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setEditOpen(true);
+              }}
+            >
+              <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+              Edit
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setDeleteOpen(true);
+              }}
+              className="text-danger hover:bg-danger/10"
+            >
+              <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+              Delete
+            </Button>
+          </>
+        }
+      />
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <CardTitle className="text-2xl font-bold">{collection.name}</CardTitle>
-                <Badge variant="secondary">
-                  <FileText className="h-3 w-3" />
-                  {collection.document_count}{' '}
-                  {collection.document_count === 1 ? 'document' : 'documents'}
-                </Badge>
-              </div>
-              <CardDescription className="text-sm">
-                {collection.description ?? 'No description provided for this collection.'}
-              </CardDescription>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2">
-              <Link to={`/collections/${collection.id}/chat`}>
-                <Button size="sm" data-testid="open-research-chat-button">
-                  <MessageSquareText className="h-3.5 w-3.5" />
-                  Open Chat
-                </Button>
-              </Link>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setEditOpen(true);
-                }}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                Edit
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setDeleteOpen(true);
-                }}
-                className="text-rose-600 hover:bg-rose-500/10 hover:text-rose-700 dark:text-rose-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Delete
-              </Button>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <div className="flex flex-wrap gap-4 border-t border-border pt-4 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <Calendar className="h-3.5 w-3.5" />
-              Created {formatTimestamp(collection.created_at)}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Calendar className="h-3.5 w-3.5" />
-              Updated {formatTimestamp(collection.updated_at)}
-            </span>
-          </div>
-
-          <DocumentUploadZone collectionId={collection.id} />
-        </CardContent>
-      </Card>
-
-      <Card>
+      <Card aria-labelledby="documents-heading">
         <CardHeader>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <CardTitle className="text-lg">Documents</CardTitle>
+              <CardTitle id="documents-heading" className="text-lg">
+                Documents
+              </CardTitle>
               <CardDescription>
                 Live ingestion progress, metadata, and chunk indexing status.
               </CardDescription>
@@ -264,10 +221,11 @@ export function CollectionDetailPage() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          <DocumentUploadZone collectionId={collection.id} />
           {actionError ? (
             <div
               role="alert"
-              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-300"
+              className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger"
             >
               {actionError}
             </div>
@@ -280,8 +238,8 @@ export function CollectionDetailPage() {
               ))}
             </div>
           ) : documentsQuery.isError ? (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center">
-              <p className="text-sm text-rose-700 dark:text-rose-300" role="alert">
+            <div className="rounded-xl border border-danger/30 bg-danger/10 p-4 text-center">
+              <p className="text-sm text-danger" role="alert">
                 {documentsQuery.error instanceof ApiError
                   ? documentsQuery.error.message
                   : 'Failed to load documents.'}
@@ -310,25 +268,33 @@ export function CollectionDetailPage() {
               </p>
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="divide-y divide-border border-y border-border">
               {documents.map((doc) => {
                 const badge = statusBadgeProps(doc.status);
                 const isBusy =
                   doc.status === 'queued' ||
                   doc.status === 'processing' ||
                   doc.status === 'deleting';
+                const chunkLabel =
+                  doc.chunk_count > 0
+                    ? `${String(doc.chunk_count)} ${doc.chunk_count === 1 ? 'chunk' : 'chunks'}`
+                    : doc.status === 'completed'
+                      ? '0 chunks'
+                      : doc.status === 'queued' || doc.status === 'processing'
+                        ? 'Chunks pending'
+                        : 'Chunk count unavailable';
 
                 return (
                   <div
                     key={doc.id}
-                    className="rounded-xl border border-border bg-background p-4 transition-colors"
+                    className="py-4 transition-colors"
                     data-testid={`document-row-${doc.id}`}
                   >
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <FileText className="h-4 w-4 shrink-0 text-primary" />
-                          <span className="truncate font-medium text-foreground">
+                          <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-foreground">
                             {doc.original_filename}
                           </span>
                           <Badge variant="secondary">
@@ -342,14 +308,14 @@ export function CollectionDetailPage() {
 
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                           <span>{formatBytes(doc.file_size_bytes)}</span>
-                          {doc.page_count !== null ? (
-                            <span>
-                              {doc.page_count} {doc.page_count === 1 ? 'page' : 'pages'}
-                            </span>
-                          ) : null}
-                          <span className="inline-flex items-center gap-1">
+                          <span>
+                            {doc.page_count === null
+                              ? 'Page count unavailable'
+                              : `${String(doc.page_count)} ${doc.page_count === 1 ? 'page' : 'pages'}`}
+                          </span>
+                          <span className="inline-flex items-center gap-1" aria-label={chunkLabel}>
                             <Layers className="h-3 w-3" />
-                            {doc.chunk_count} {doc.chunk_count === 1 ? 'chunk' : 'chunks'}
+                            {chunkLabel}
                           </span>
                           <span>Uploaded {formatTimestamp(doc.created_at)}</span>
                         </div>
@@ -357,7 +323,7 @@ export function CollectionDetailPage() {
                         {doc.status === 'failed' && doc.error_message ? (
                           <div
                             role="alert"
-                            className="mt-2 flex items-start gap-2 rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+                            className="mt-2 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger"
                           >
                             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                             <span>
@@ -368,7 +334,7 @@ export function CollectionDetailPage() {
                         ) : null}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto">
                         <Button
                           variant="outline"
                           size="sm"
@@ -389,7 +355,7 @@ export function CollectionDetailPage() {
                             setDeletingDoc(doc);
                           }}
                           aria-label={`Delete ${doc.original_filename}`}
-                          className="text-rose-600 hover:bg-rose-500/10 hover:text-rose-700 dark:text-rose-400"
+                          className="text-danger hover:bg-danger/10"
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
@@ -402,7 +368,10 @@ export function CollectionDetailPage() {
           )}
 
           {docPagination && docPagination.total_pages > 1 ? (
-            <div className="flex items-center justify-between border-t border-border pt-4">
+            <div
+              aria-label="Document pagination"
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4"
+            >
               <p className="text-xs text-muted-foreground">
                 Page {docPagination.page} of {docPagination.total_pages} ({docPagination.total}{' '}
                 documents)

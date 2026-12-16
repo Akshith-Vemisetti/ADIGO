@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -121,6 +121,20 @@ const server = setupServer(
       token_type: 'bearer',
       expires_in: 900,
       user: mockUser,
+    }),
+  ),
+
+  http.get(`${API_BASE}/collections`, () =>
+    HttpResponse.json({
+      items: [mockCollection],
+      pagination: {
+        page: 1,
+        page_size: 5,
+        total: 1,
+        total_pages: 1,
+        has_next: false,
+        has_prev: false,
+      },
     }),
   ),
 
@@ -578,6 +592,28 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     messagesStore = { 'conv-1': [] };
   });
 
+  it('keeps Collections and Conversations selected in the shared collection workspace', async () => {
+    renderAt('/collections/col-1/chat/conv-1');
+
+    await screen.findByTestId('model-selector');
+    const workspaceNavigation = screen.getByRole('navigation', { name: 'Primary navigation' });
+    expect(within(workspaceNavigation).getByRole('link', { name: 'Collections' })).toHaveAttribute(
+      'aria-current',
+      'location',
+    );
+    expect(within(workspaceNavigation).getByRole('link', { name: 'Home' })).not.toHaveAttribute(
+      'aria-current',
+    );
+
+    const collectionNavigation = screen.getByRole('navigation', { name: 'Collection tabs' });
+    expect(
+      within(collectionNavigation).getByRole('link', { name: 'Conversations' }),
+    ).toHaveAttribute('aria-current', 'page');
+    expect(
+      within(collectionNavigation).getByRole('link', { name: 'Documents' }),
+    ).not.toHaveAttribute('aria-current');
+  });
+
   it('displays both approved models with Groq default, disables unconfigured option, and streams citations cleanly', async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -590,13 +626,22 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     renderAt('/collections/col-1/chat/conv-1');
 
     const selector = await screen.findByTestId<HTMLSelectElement>('model-selector');
+    const settings = screen.getByRole('region', { name: 'Chat settings' });
+    expect(within(settings).getByRole('group', { name: 'Documents' })).toBeInTheDocument();
+    expect(within(settings).getByRole('group', { name: 'Model' })).toBeInTheDocument();
+    expect(within(settings).getByText(/Retrieved excerpts are sent/)).toBeInTheDocument();
+    expect(screen.getByTestId('chat-transcript')).toBeInTheDocument();
+    expect(screen.getByTestId('document-filter-button')).toHaveTextContent(
+      'All completed docs (2)',
+    );
     expect(selector.value).toBe('groq:openai/gpt-oss-120b');
     const options = Array.from(selector.options);
     expect(options).toHaveLength(2);
-    expect(options[0].textContent).toContain('GPT-OSS 120B');
+    expect(options[0].textContent).toBe('Groq · GPT-OSS 120B');
     expect(options[0].disabled).toBe(false);
-    expect(options[1].textContent).toContain('Gemini 3.5 Flash-Lite');
+    expect(options[1].textContent).toBe('Gemini · Gemini 3.5 Flash-Lite — Not configured');
     expect(options[1].disabled).toBe(true);
+    expect(within(settings).getByText('Fast, strong general answer generation')).toBeVisible();
 
     // Ask question -> streams, replaces provisional [99] with canonical validated answer
     await user.type(screen.getByTestId('chat-question-input'), 'How does ADIGO store vectors?');
@@ -607,13 +652,55 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     });
     expect(screen.queryByText(/\[99\]/)).not.toBeInTheDocument();
 
+    const questionInput = screen.getByTestId('chat-question-input');
+    await user.type(questionInput, 'Keep this draft while I inspect history.');
+    const historyTrigger = screen.getByRole('button', { name: 'History' });
+    await user.click(historyTrigger);
+    expect(screen.getByRole('dialog', { name: 'Conversation history' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Conversation history' })).not.toBeInTheDocument();
+    expect(historyTrigger).toHaveFocus();
+    expect(questionInput).toHaveValue('Keep this draft while I inspect history.');
+
     // Open PDF citation [1] -> shows Page 4
-    await user.click(screen.getByTestId('citation-badge-1'));
+    const firstCitation = screen.getByTestId('citation-badge-1');
+    await user.click(firstCitation);
     expect(screen.getByTestId('citation-source-panel')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /close citation panel/i })).toHaveFocus();
     expect(screen.getByTestId('citation-page-badge')).toHaveTextContent('Page 4');
     expect(screen.getByTestId('citation-excerpt')).toHaveTextContent(
       'Qdrant stores 384-dimensional BGE dense vectors.',
     );
+    const citationPanel = screen.getByTestId('citation-source-panel');
+    expect(citationPanel).toHaveAttribute('role', 'dialog');
+    expect(citationPanel).toHaveAttribute('aria-modal', 'true');
+    const originalWidth = window.innerWidth;
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      await waitFor(() => {
+        expect(citationPanel).toHaveAttribute('role', 'complementary');
+        expect(citationPanel).not.toHaveAttribute('aria-modal');
+      });
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: originalWidth,
+      });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
+    const citationFocus = vi.spyOn(firstCitation, 'focus');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('citation-source-panel')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(firstCitation).toHaveFocus();
+    });
+    expect(citationFocus).toHaveBeenCalledWith({ preventScroll: true });
+    citationFocus.mockRestore();
 
     // Open Markdown citation [2] -> shows section without invented page badge
     await user.click(screen.getByTestId('citation-badge-2'));
@@ -646,8 +733,13 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     await user.click(screen.getByTestId('filter-doc-option-doc-pdf'));
     await user.click(screen.getByTestId('save-document-filter-button'));
     await waitFor(() => {
-      expect(screen.getByTestId('document-filter-button')).toHaveTextContent('1 selected doc');
+      expect(screen.getByTestId('document-filter-button')).toHaveTextContent('1 of 2 selected');
     });
+    expect(screen.getByTestId('document-filter-button')).toHaveAttribute(
+      'aria-label',
+      'Filter source documents, 1 of 2 selected',
+    );
+    expect(screen.getByTestId('document-filter-button')).toHaveClass(/bg-accent/);
 
     // Create new conversation
     await user.click(screen.getByTestId('new-conversation-button'));
@@ -655,7 +747,13 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
       expect(conversationsStore).toHaveLength(2);
     });
 
-    // Rename active conversation
+    // Rename and delete through the collection's Conversations tab
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Collection tabs' })).getByRole('link', {
+        name: 'Conversations',
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Actions for Initial Thread' }));
     await user.click(screen.getByRole('button', { name: 'Rename Initial Thread' }));
     const titleInput = screen.getByLabelText('Conversation title');
     await user.clear(titleInput);
@@ -666,6 +764,7 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     });
 
     // Delete conversation with confirmation
+    await user.click(screen.getByRole('button', { name: 'Actions for Renamed Thread' }));
     await user.click(screen.getByRole('button', { name: 'Delete Renamed Thread' }));
     await user.click(screen.getByTestId('confirm-delete-conversation-button'));
     await waitFor(() => {
@@ -724,6 +823,14 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
 
     renderAt('/collections/col-1/chat/conv-1');
 
+    await screen.findByTestId('model-selector');
+    expect(screen.getByRole('button', { name: 'History' })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('navigation', { name: 'Collection tabs' })).getByRole('link', {
+        name: 'Conversations',
+      }),
+    ).toHaveAttribute('aria-current', 'page');
+
     // Source-deleted badge in citation inspector
     await user.click(await screen.findByTestId('citation-badge-1'));
     expect(screen.getByTestId('citation-source-deleted')).toBeInTheDocument();
@@ -740,9 +847,6 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     expect(
       screen.getByRole('button', { name: /Switch to Gemini 3.5 Flash-Lite/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Phase 7 Build')).toBeInTheDocument();
-    expect(screen.getByText('Production Hardening')).toBeInTheDocument();
-
     // Stop generation mid-stream
     streamMode = 'slow_hang';
     await user.type(screen.getByTestId('chat-question-input'), 'Slow answer');
@@ -807,8 +911,11 @@ describe('ADIGO Phase 4 Grounded RAG Chat UI', () => {
     docsStore = [];
     renderAt('/collections/col-1/chat/conv-1');
 
+    await screen.findByTestId('model-selector');
     expect(await screen.findByTestId('no-completed-documents-state')).toBeInTheDocument();
     expect(screen.getByTestId('chat-question-input')).toBeDisabled();
     expect(screen.getByTestId('send-question-button')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'New chat' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'History' })).toBeInTheDocument();
   });
 });

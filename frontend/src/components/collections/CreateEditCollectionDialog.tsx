@@ -116,7 +116,7 @@ export function CreateEditCollectionDialog({
         {serverError ? (
           <div
             role="alert"
-            className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-300"
+            className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger"
           >
             {serverError}
           </div>
@@ -126,25 +126,23 @@ export function CreateEditCollectionDialog({
           <Label htmlFor="collection-name">Name</Label>
           <Input
             id="collection-name"
-            placeholder="e.g. Transformer Architectures"
+            placeholder="Give this collection a name"
             disabled={activeMutation.isPending}
             {...register('name')}
           />
-          {errors.name ? (
-            <p className="text-xs text-rose-600 dark:text-rose-400">{errors.name.message}</p>
-          ) : null}
+          {errors.name ? <p className="text-xs text-danger">{errors.name.message}</p> : null}
         </div>
 
         <div className="space-y-1.5">
           <Label htmlFor="collection-description">Description (optional)</Label>
           <Textarea
             id="collection-description"
-            placeholder="Papers, design specs, and benchmarks for attention mechanisms..."
+            placeholder="Describe the documents in this collection (optional)"
             disabled={activeMutation.isPending}
             {...register('description')}
           />
           {errors.description ? (
-            <p className="text-xs text-rose-600 dark:text-rose-400">{errors.description.message}</p>
+            <p className="text-xs text-danger">{errors.description.message}</p>
           ) : null}
         </div>
 

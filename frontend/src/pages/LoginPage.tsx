@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Eye, EyeOff, Loader2, Moon, Sun } from 'lucide-react';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -7,11 +7,10 @@ import { z } from 'zod';
 
 import { ApiError } from '@/api/client';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { AuthLayout } from '@/components/auth/AuthLayout';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/hooks/useAuth';
-import { useTheme } from '@/hooks/useTheme';
 
 const loginSchema = z.object({
   email: z
@@ -37,7 +36,6 @@ interface LoginLocationState {
 
 export function LoginPage() {
   const { login } = useAuth();
-  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
   const state = location.state as LoginLocationState | null;
@@ -75,40 +73,21 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-background px-4 py-12">
-      <div className="fixed top-4 right-4">
-        <Button
-          variant="outline"
-          size="icon"
-          onClick={toggleTheme}
-          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-        >
-          {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </Button>
-      </div>
-
-      <div className="mb-8 flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-lg font-bold text-primary-foreground shadow-sm">
-          A
-        </div>
+    <AuthLayout>
+      <div className="space-y-7">
         <div>
-          <span className="text-xl font-bold tracking-tight text-foreground">ADIGO</span>
-          <p className="text-xs text-muted-foreground">Intelligent Multi-Document Research</p>
+          <p className="text-sm font-bold tracking-[0.22em] text-primary">ADIGO</p>
+          <h1 className="mt-4 text-3xl tracking-tight sm:text-4xl">Sign in</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            Access your documents, collections, and research conversations.
+          </p>
         </div>
-      </div>
 
-      <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle className="text-xl">Sign in to your account</CardTitle>
-          <CardDescription>
-            Access your private knowledge collections and research workspaces.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+        <div>
           {state?.registeredEmail ? (
             <div
               role="status"
-              className="mb-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-sm text-emerald-700 dark:text-emerald-300"
+              className="mb-4 rounded-lg border border-success/30 bg-success/10 px-3 py-2.5 text-sm text-success"
             >
               Account created successfully. Please sign in to continue.
             </div>
@@ -117,7 +96,7 @@ export function LoginPage() {
           {serverError ? (
             <div
               role="alert"
-              className="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-700 dark:text-rose-300"
+              className="mb-4 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger"
             >
               {serverError}
             </div>
@@ -136,12 +115,16 @@ export function LoginPage() {
                 id="login-email"
                 type="email"
                 autoComplete="email"
-                placeholder="researcher@example.com"
+                placeholder="you@example.com"
                 disabled={isSubmitting}
+                aria-invalid={Boolean(errors.email)}
+                aria-describedby={errors.email ? 'login-email-error' : undefined}
                 {...register('email')}
               />
               {errors.email ? (
-                <p className="text-xs text-rose-600 dark:text-rose-400">{errors.email.message}</p>
+                <p id="login-email-error" className="text-xs text-danger">
+                  {errors.email.message}
+                </p>
               ) : null}
             </div>
 
@@ -155,6 +138,8 @@ export function LoginPage() {
                   placeholder="Enter your password"
                   disabled={isSubmitting}
                   className="pr-10"
+                  aria-invalid={Boolean(errors.password)}
+                  aria-describedby={errors.password ? 'login-password-error' : undefined}
                   {...register('password')}
                 />
                 <button
@@ -169,13 +154,13 @@ export function LoginPage() {
                 </button>
               </div>
               {errors.password ? (
-                <p className="text-xs text-rose-600 dark:text-rose-400">
+                <p id="login-password-error" className="text-xs text-danger">
                   {errors.password.message}
                 </p>
               ) : null}
             </div>
 
-            <Button type="submit" className="w-full" disabled={isSubmitting}>
+            <Button type="submit" className="min-h-11 w-full" disabled={isSubmitting}>
               {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               {isSubmitting ? 'Signing in...' : 'Sign in'}
             </Button>
@@ -184,11 +169,11 @@ export function LoginPage() {
           <p className="mt-5 text-center text-sm text-muted-foreground">
             Don&apos;t have an account?{' '}
             <Link to="/register" className="font-medium text-primary hover:underline">
-              Create one
+              Create an account
             </Link>
           </p>
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </div>
+    </AuthLayout>
   );
 }

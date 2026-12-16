@@ -6,6 +6,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { AuthProvider } from '@/context/AuthContext';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { CollectionDetailPage } from '@/pages/CollectionDetailPage';
+import { CollectionConversationsPage } from '@/pages/CollectionConversationsPage';
 import { ChatPage } from '@/pages/ChatPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { LoginPage } from '@/pages/LoginPage';
@@ -32,6 +33,10 @@ export function AppRoutes() {
         <Route element={<AppShell />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/collections/:collectionId" element={<CollectionDetailPage />} />
+          <Route
+            path="/collections/:collectionId/conversations"
+            element={<CollectionConversationsPage />}
+          />
           <Route path="/collections/:collectionId/chat" element={<ChatPage />} />
           <Route path="/collections/:collectionId/chat/:conversationId" element={<ChatPage />} />
           <Route path="*" element={<NotFoundPage />} />

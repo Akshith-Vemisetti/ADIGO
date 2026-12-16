@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Eye, EyeOff, Loader2, Moon, Sun } from 'lucide-react';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link, useNavigate } from 'react-router-dom';
@@ -7,11 +7,10 @@ import { z } from 'zod';
 
 import { ApiError } from '@/api/client';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { AuthLayout } from '@/components/auth/AuthLayout';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/hooks/useAuth';
-import { useTheme } from '@/hooks/useTheme';
 
 const registerSchema = z
   .object({
@@ -43,7 +42,6 @@ type RegisterFormValues = z.infer<typeof registerSchema>;
 
 export function RegisterPage() {
   const { register: registerAccount } = useAuth();
-  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
   const [showPassword, setShowPassword] = useState(false);
@@ -85,40 +83,21 @@ export function RegisterPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-background px-4 py-12">
-      <div className="fixed top-4 right-4">
-        <Button
-          variant="outline"
-          size="icon"
-          onClick={toggleTheme}
-          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-        >
-          {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </Button>
-      </div>
-
-      <div className="mb-8 flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-lg font-bold text-primary-foreground shadow-sm">
-          A
-        </div>
+    <AuthLayout>
+      <div className="space-y-6">
         <div>
-          <span className="text-xl font-bold tracking-tight text-foreground">ADIGO</span>
-          <p className="text-xs text-muted-foreground">Intelligent Multi-Document Research</p>
+          <p className="text-sm font-bold tracking-[0.22em] text-primary">ADIGO</p>
+          <h1 className="mt-4 text-3xl tracking-tight sm:text-4xl">Create an account</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            Register to save collections and continue your research.
+          </p>
         </div>
-      </div>
 
-      <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle className="text-xl">Create your ADIGO account</CardTitle>
-          <CardDescription>
-            Start building private, verifiable knowledge collections.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+        <div>
           {serverError ? (
             <div
               role="alert"
-              className="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-700 dark:text-rose-300"
+              className="mb-4 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger"
             >
               {serverError}
             </div>
@@ -137,12 +116,14 @@ export function RegisterPage() {
                 id="register-name"
                 type="text"
                 autoComplete="name"
-                placeholder="Ada Lovelace"
+                placeholder="Your name"
                 disabled={isSubmitting}
+                aria-invalid={Boolean(errors.full_name)}
+                aria-describedby={errors.full_name ? 'register-name-error' : undefined}
                 {...register('full_name')}
               />
               {errors.full_name ? (
-                <p className="text-xs text-rose-600 dark:text-rose-400">
+                <p id="register-name-error" className="text-xs text-danger">
                   {errors.full_name.message}
                 </p>
               ) : null}
@@ -154,12 +135,16 @@ export function RegisterPage() {
                 id="register-email"
                 type="email"
                 autoComplete="email"
-                placeholder="ada@example.com"
+                placeholder="you@example.com"
                 disabled={isSubmitting}
+                aria-invalid={Boolean(errors.email)}
+                aria-describedby={errors.email ? 'register-email-error' : undefined}
                 {...register('email')}
               />
               {errors.email ? (
-                <p className="text-xs text-rose-600 dark:text-rose-400">{errors.email.message}</p>
+                <p id="register-email-error" className="text-xs text-danger">
+                  {errors.email.message}
+                </p>
               ) : null}
             </div>
 
@@ -170,9 +155,11 @@ export function RegisterPage() {
                   id="register-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
-                  placeholder="At least 8 characters"
+                  placeholder="Create a password"
                   disabled={isSubmitting}
                   className="pr-10"
+                  aria-invalid={Boolean(errors.password)}
+                  aria-describedby={errors.password ? 'register-password-error' : undefined}
                   {...register('password')}
                 />
                 <button
@@ -187,7 +174,7 @@ export function RegisterPage() {
                 </button>
               </div>
               {errors.password ? (
-                <p className="text-xs text-rose-600 dark:text-rose-400">
+                <p id="register-password-error" className="text-xs text-danger">
                   {errors.password.message}
                 </p>
               ) : null}
@@ -201,16 +188,20 @@ export function RegisterPage() {
                 autoComplete="new-password"
                 placeholder="Re-enter your password"
                 disabled={isSubmitting}
+                aria-invalid={Boolean(errors.confirmPassword)}
+                aria-describedby={
+                  errors.confirmPassword ? 'register-confirm-password-error' : undefined
+                }
                 {...register('confirmPassword')}
               />
               {errors.confirmPassword ? (
-                <p className="text-xs text-rose-600 dark:text-rose-400">
+                <p id="register-confirm-password-error" className="text-xs text-danger">
                   {errors.confirmPassword.message}
                 </p>
               ) : null}
             </div>
 
-            <Button type="submit" className="w-full" disabled={isSubmitting}>
+            <Button type="submit" className="min-h-11 w-full" disabled={isSubmitting}>
               {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               {isSubmitting ? 'Creating account...' : 'Create account'}
             </Button>
@@ -222,8 +213,8 @@ export function RegisterPage() {
               Sign in
             </Link>
           </p>
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </div>
+    </AuthLayout>
   );
 }

@@ -25,7 +25,7 @@ test.describe('ADIGO Live Docker Auth Persistence', () => {
 
     // 1. Register
     await page.goto('/register');
-    await expect(page.getByRole('heading', { name: /create your adigo account/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /create an account/i })).toBeVisible();
 
     await page.getByLabel(/full name/i).fill(fullName);
     await page.getByLabel(/email/i).fill(email);
@@ -33,7 +33,7 @@ test.describe('ADIGO Live Docker Auth Persistence', () => {
     await page.getByLabel(/confirm password/i).fill(password);
     await page.getByRole('button', { name: /create account/i }).click();
 
-    await expect(page.getByRole('heading', { name: /sign in to your account/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^sign in$/i })).toBeVisible();
 
     // 2. Login and verify Set-Cookie + browser cookie storage
     const loginResponsePromise = page.waitForResponse(
@@ -66,14 +66,14 @@ test.describe('ADIGO Live Docker Auth Persistence', () => {
     await page.getByLabel(/^name$/i).fill(collectionName);
     await page.getByLabel(/description/i).fill('Persisted across browser reloads');
     await page.getByRole('button', { name: /^create collection$/i }).click();
-    await expect(page.getByText(collectionName)).toBeVisible();
+    await expect(page.getByRole('heading', { name: collectionName })).toBeVisible();
 
     // 4. Reload #1: verify single refresh call (200) and session + collections preserved
     refreshEvents.length = 0;
     await page.reload({ waitUntil: 'networkidle' });
 
     await expect(page.getByText(`Welcome back, ${fullName}`)).toBeVisible();
-    await expect(page.getByText(collectionName)).toBeVisible();
+    await expect(page.getByRole('heading', { name: collectionName })).toBeVisible();
     expect(refreshEvents).toEqual([{ status: 200 }]);
 
     const cookiesAfterReload1 = await context.cookies(`${API_ORIGIN}/api/v1/auth/refresh`);
@@ -86,7 +86,7 @@ test.describe('ADIGO Live Docker Auth Persistence', () => {
     await page.reload({ waitUntil: 'networkidle' });
 
     await expect(page.getByText(`Welcome back, ${fullName}`)).toBeVisible();
-    await expect(page.getByText(collectionName)).toBeVisible();
+    await expect(page.getByRole('heading', { name: collectionName })).toBeVisible();
     expect(refreshEvents).toEqual([{ status: 200 }]);
 
     // Clean up test collection
@@ -95,13 +95,14 @@ test.describe('ADIGO Live Docker Auth Persistence', () => {
     await expect(page.getByRole('heading', { name: collectionName })).not.toBeVisible();
 
     // 6. Logout clears cookie and prevents session restoration on reload
+    await page.getByRole('button', { name: 'Account menu' }).click();
     await page.getByRole('button', { name: /sign out/i }).click();
-    await expect(page.getByRole('heading', { name: /sign in to your account/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^sign in$/i })).toBeVisible();
 
     const cookiesAfterLogout = await context.cookies(`${API_ORIGIN}/api/v1/auth/refresh`);
     expect(cookiesAfterLogout.find((c) => c.name === 'adigo_refresh_token')).toBeUndefined();
 
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: /sign in to your account/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^sign in$/i })).toBeVisible();
   });
 });

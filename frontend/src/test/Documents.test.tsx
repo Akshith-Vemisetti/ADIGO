@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -73,6 +73,36 @@ const server = setupServer(
       user: mockUser,
     }),
   ),
+
+  http.get(`${API_BASE}/collections`, () =>
+    HttpResponse.json({
+      items: [mockCollection],
+      pagination: {
+        page: 1,
+        page_size: 5,
+        total: 1,
+        total_pages: 1,
+        has_next: false,
+        has_prev: false,
+      },
+    }),
+  ),
+
+  http.get(`${API_BASE}/collections/col-1/conversations`, () =>
+    HttpResponse.json({
+      items: [],
+      pagination: {
+        page: 1,
+        page_size: 50,
+        total: 0,
+        total_pages: 0,
+        has_next: false,
+        has_prev: false,
+      },
+    }),
+  ),
+
+  http.get(`${API_BASE}/llm/models`, () => HttpResponse.json([])),
 
   http.get(`${API_BASE}/collections/col-1`, () =>
     HttpResponse.json({ ...mockCollection, document_count: collectionDocCount }),
@@ -209,9 +239,10 @@ describe('ADIGO Phase 3 Document Upload & Ingestion UI', () => {
   it('uploads mixed batch of files and renders accepted + rejected summary', async () => {
     const user = userEvent.setup();
     renderCollectionDetail();
+    const mainContent = within(await screen.findByRole('main'));
 
     await waitFor(() => {
-      expect(screen.getByText('RAG Architecture')).toBeInTheDocument();
+      expect(mainContent.getByRole('heading', { name: 'RAG Architecture' })).toBeInTheDocument();
     });
     expect(await screen.findByText(/no documents uploaded yet/i)).toBeInTheDocument();
 
@@ -261,6 +292,20 @@ describe('ADIGO Phase 3 Document Upload & Ingestion UI', () => {
         error_code: 'OCR_REQUIRED',
         error_message: 'No extractable text was found in this PDF.',
       },
+      {
+        ...baseDocConfig,
+        id: 'doc-page-metadata',
+        original_filename: 'research-record.pdf',
+        file_extension: '.pdf',
+        mime_type: 'application/pdf',
+        file_size_bytes: 300134,
+        checksum_sha256: 'hash3',
+        page_count: 20,
+        chunk_count: 20,
+        status: 'completed',
+        error_code: null,
+        error_message: null,
+      },
     ];
     collectionDocCount = 2;
 
@@ -274,6 +319,14 @@ describe('ADIGO Phase 3 Document Upload & Ingestion UI', () => {
     expect(screen.getByText('8 chunks')).toBeInTheDocument();
     expect(screen.getByText('5 pages')).toBeInTheDocument();
     expect(screen.getByText(/OCR_REQUIRED/)).toBeInTheDocument();
+    const metadataRow = screen.getByTestId('document-row-doc-page-metadata');
+    expect(metadataRow).toHaveTextContent('293.1 KB');
+    expect(metadataRow).toHaveTextContent('20 pages');
+    expect(metadataRow).toHaveTextContent('20 chunks');
+    expect(metadataRow).toHaveTextContent('Uploaded');
+    expect(screen.getByTestId('document-row-doc-completed')).toHaveTextContent(
+      'Page count unavailable',
+    );
 
     // Reprocess failed document
     await user.click(screen.getByRole('button', { name: /reprocess scan\.pdf/i }));

@@ -23,7 +23,7 @@ test.describe('ADIGO Live Docker Document Upload & Ingestion', () => {
     await page.getByLabel(/confirm password/i).fill(password);
     await page.getByRole('button', { name: /create account/i }).click();
 
-    await expect(page.getByRole('heading', { name: /sign in to your account/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^sign in$/i })).toBeVisible();
     await page.getByLabel(/email/i).fill(email);
     await page.getByLabel(/^password$/i).fill(password);
     await page.getByRole('button', { name: /^sign in$/i }).click();
@@ -34,13 +34,16 @@ test.describe('ADIGO Live Docker Document Upload & Ingestion', () => {
     await page.getByRole('button', { name: /new collection/i }).click();
     await page.getByLabel(/^name$/i).fill(collectionName);
     await page.getByRole('button', { name: /^create collection$/i }).click();
-    await expect(page.getByText(collectionName)).toBeVisible();
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: collectionName, exact: true }),
+    ).toBeVisible();
 
     await page
-      .getByRole('link', { name: /^open$/i })
-      .first()
+      .getByRole('link', { name: `Open ${collectionName}` })
       .click();
-    await expect(page.getByRole('heading', { name: collectionName })).toBeVisible();
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: collectionName, exact: true }),
+    ).toBeVisible();
 
     // 3. Upload a valid Markdown file and an invalid .exe file in one mixed batch
     const uploadResponsePromise = page.waitForResponse(
