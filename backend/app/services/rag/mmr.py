@@ -1,11 +1,60 @@
 """Diversity-aware final Maximal Marginal Relevance (MMR) selection."""
 
 import math
+import re
 from typing import Literal
 
 from app.services.rag.candidates import RetrievedCandidate
 
 RelevanceSource = Literal["auto", "reranker", "fused"]
+
+_TOC_HEADER_RE = re.compile(r"^\s*(?:table\s+of\s+contents|contents)\s*:?\s*$", re.IGNORECASE)
+_TOC_LINE_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*\.?\s+)?.+?(?:\.{3,}|…|\s{2,})\s*\d{1,4}\s*$")
+_TRAILING_PAGE_NUM_RE = re.compile(r"\s+\d{1,4}\s*$")
+
+
+def is_contents_only_chunk(text: str) -> bool:
+    """Conservatively detect table-of-contents-only chunks without penalizing prose.
+
+    A page with a Contents heading plus substantive prose, or a legitimate numbered
+    list in main text, remains eligible.
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 3:
+        return False
+
+    has_toc_header = any(
+        _TOC_HEADER_RE.match(line)
+        or "table of contents" in line.lower()
+        or line.lower().startswith("contents")
+        for line in lines[:4]
+    )
+    toc_like_lines = sum(
+        1 for line in lines if _TOC_LINE_RE.match(line) or _TRAILING_PAGE_NUM_RE.search(line)
+    )
+    max_line_len = max((len(line) for line in lines), default=0)
+    # Require either an explicit TOC header with no substantive prose (short lines),
+    # or a majority of lines formatted with dotted leaders / trailing page numbers.
+    if not (
+        (has_toc_header and max_line_len < 80)
+        or (toc_like_lines >= 4 and toc_like_lines / len(lines) >= 0.6)
+    ):
+        return False
+
+    # If any line contains substantial prose or a short definition sentence/bullet, keep it.
+    for line in lines:
+        if (
+            _TOC_HEADER_RE.match(line)
+            or _TOC_LINE_RE.match(line)
+            or _TRAILING_PAGE_NUM_RE.search(line)
+        ):
+            continue
+        if (len(line) >= 80 and "." in line) or (
+            line.endswith(".") and (":" in line or len(line.split()) >= 5)
+        ):
+            return False
+
+    return True
 
 
 def _cosine_similarity(vec_a: list[float] | None, vec_b: list[float] | None) -> float:
@@ -177,6 +226,11 @@ def select_mmr(
             ]
             if not eligible_indices:
                 continue
+            substantive_indices = [
+                i for i in eligible_indices if not is_contents_only_chunk(remaining[i].text)
+            ]
+            if substantive_indices:
+                eligible_indices = substantive_indices
             if balance_documents and len(eligible_docs) > 1:
                 min_doc_cnt = min(
                     doc_selected_counts.get(remaining[i].document_id, 0) for i in eligible_indices
@@ -223,6 +277,11 @@ def select_mmr(
                     for i in eligible_rem
                     if doc_selected_counts.get(remaining[i].document_id, 0) == min_doc_cnt
                 ]
+        substantive_pool = [
+            i for i in pool_indices if not is_contents_only_chunk(remaining[i].text)
+        ]
+        if substantive_pool:
+            pool_indices = substantive_pool
         _record_choice(_pick_best(pool_indices))
 
     return selected
