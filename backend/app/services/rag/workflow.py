@@ -453,6 +453,24 @@ Omit secrets and citations. Plain text only."""
                     )
                 except Exception as exc:
                     self.degrade("verification", exc)
+                    if isinstance(exc, NormalizedLLMError) and exc.code in {
+                        "PROVIDER_RATE_LIMITED",
+                        "PROVIDER_UNAVAILABLE",
+                    }:
+                        msg = (
+                            f"{self.provider.provider_name}'s rate limit interrupted answer "
+                            "verification. Please try again later."
+                            if exc.code == "PROVIDER_RATE_LIMITED"
+                            else f"{self.provider.provider_name} became unavailable during answer "
+                            "verification. Please try again later."
+                        )
+                        raise NormalizedLLMError(
+                            code=exc.code,
+                            message=msg,
+                            status_code=exc.status_code,
+                            retry_after_seconds=exc.retry_after_seconds,
+                            retryable=exc.retryable,
+                        ) from exc
                     verdict = Verdict(decision="unsupported")
             else:
                 verdict = Verdict(decision="valid")
