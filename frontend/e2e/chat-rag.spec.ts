@@ -348,6 +348,35 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     await expect(
       page.locator('[data-testid^="source-chip-"]').filter({ hasText: filename2 }).first(),
     ).toBeVisible({ timeout: 30_000 });
+
+    // Mocked provider-error check during post-revision verification (zero live Groq calls).
+    await page.route('**/api/v1/conversations/*/messages/stream', async (route) => {
+      const sse = [
+        'event: stage\ndata: ' + JSON.stringify({ stage: 'verifying_answer' }) + '\n\n',
+        'event: error\ndata: ' +
+          JSON.stringify({
+            code: 'PROVIDER_RATE_LIMITED',
+            message: "Groq's rate limit interrupted answer verification. Please try again later.",
+            retry_after_seconds: 30,
+          }) +
+          '\n\n',
+      ].join('');
+      await route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse });
+    });
+    const chatInput = page.getByTestId('chat-question-input');
+    await chatInput.fill('mocked rate limit during verification');
+    await page.getByTestId('send-question-button').click();
+    await expect(page.getByTestId('chat-error-banner')).toBeVisible();
+    await expect(page.getByTestId('chat-error-banner')).toContainText('PROVIDER_RATE_LIMITED');
+    await expect(page.getByTestId('chat-error-banner')).toContainText(
+      'Provider temporarily rate-limited',
+    );
+    await expect(chatInput).toBeEnabled();
+    await expect(page.getByRole('button', { name: /stop/i })).toHaveCount(0);
+    await expect(page.getByText('Development expands')).toHaveCount(0);
+    await chatInput.fill('fresh draft after error');
+    await expect(page.getByTestId('send-question-button')).toBeEnabled();
+    await page.unroute('**/api/v1/conversations/*/messages/stream');
     await page
       .locator('[data-testid^="source-chip-"]')
       .filter({ hasText: filename2 })
@@ -418,6 +447,7 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
       .click();
     await page.getByRole('button', { name: /^Delete collection$/i }).click();
     await expect(page).toHaveURL('/');
+    await expect(page.getByText(collectionName)).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Account menu' }).click();
     await page.getByRole('button', { name: /sign out/i }).click();
