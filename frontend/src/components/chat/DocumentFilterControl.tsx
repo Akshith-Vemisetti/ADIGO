@@ -36,20 +36,36 @@ export function DocumentFilterControl({
   const label =
     activeCount === 0
       ? `All completed docs (${String(completedDocuments.length)})`
-      : `${String(activeCount)} selected ${activeCount === 1 ? 'doc' : 'docs'}`;
+      : `${String(activeCount)} of ${String(completedDocuments.length)} selected`;
 
   return (
     <>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={disabled || completedDocuments.length === 0}
-        onClick={openModal}
-        data-testid="document-filter-button"
-      >
-        <Filter className="h-3.5 w-3.5" />
-        <span>{label}</span>
-      </Button>
+      <div className="min-w-0" role="group" aria-labelledby="document-filter-label">
+        <span id="document-filter-label" className="sr-only">
+          Documents
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          className={`h-10 w-fit max-w-full min-w-0 justify-start gap-2 px-3 ${
+            activeCount > 0
+              ? 'border-primary/40 bg-accent text-accent-foreground hover:bg-accent/80'
+              : ''
+          }`}
+          disabled={disabled || completedDocuments.length === 0}
+          aria-label={`Filter source documents, ${label}`}
+          title={label}
+          onClick={openModal}
+          data-testid="document-filter-button"
+        >
+          {activeCount > 0 ? (
+            <CheckSquare aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <Filter aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="min-w-0 truncate">{label}</span>
+        </Button>
+      </div>
 
       <Dialog
         open={open}
@@ -84,6 +100,7 @@ export function DocumentFilterControl({
                 <button
                   key={doc.id}
                   type="button"
+                  aria-pressed={checked}
                   onClick={() => {
                     toggleDoc(doc.id);
                   }}

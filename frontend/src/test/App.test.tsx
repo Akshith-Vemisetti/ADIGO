@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -13,6 +13,7 @@ import { AuthProvider } from '@/context/AuthContext';
 import { authSession } from '@/context/authSession';
 import { ThemeProvider } from '@/hooks/useTheme';
 import type { User } from '@/types/auth';
+import type { ConversationItem } from '@/types/chat';
 import type { Collection } from '@/types/collection';
 
 const API_BASE = 'http://localhost:8000/api/v1';
@@ -37,6 +38,7 @@ const initialCollection: Collection = {
 };
 
 let collectionsStore: Collection[] = [];
+let recentConversationsStore: ConversationItem[] = [];
 let hasActiveSession = false;
 let refreshCallCount = 0;
 
@@ -134,14 +136,38 @@ const server = setupServer(
     });
   }),
 
-  http.get(`${API_BASE}/conversations`, () => {
+  http.get(`${API_BASE}/conversations`, ({ request }) => {
+    const url = new URL(request.url);
+    const pageSize = Number(url.searchParams.get('page_size') ?? 6);
+    const items = recentConversationsStore.slice(0, pageSize);
     return HttpResponse.json({
-      items: [],
+      items,
       pagination: {
         page: 1,
-        page_size: 6,
-        total: 0,
-        total_pages: 0,
+        page_size: pageSize,
+        total: recentConversationsStore.length,
+        total_pages: recentConversationsStore.length > 0 ? 1 : 0,
+        has_next: false,
+        has_prev: false,
+      },
+    });
+  }),
+
+  http.get(`${API_BASE}/llm/models`, () => HttpResponse.json([])),
+
+  http.get(`${API_BASE}/collections/:id/conversations`, ({ params, request }) => {
+    const url = new URL(request.url);
+    const pageSize = Number(url.searchParams.get('page_size') ?? 50);
+    const items = recentConversationsStore
+      .filter((conversation) => conversation.collection_id === params.id)
+      .slice(0, pageSize);
+    return HttpResponse.json({
+      items,
+      pagination: {
+        page: 1,
+        page_size: pageSize,
+        total: items.length,
+        total_pages: items.length > 0 ? 1 : 0,
         has_next: false,
         has_prev: false,
       },
@@ -268,6 +294,7 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     authSession.resetForTests();
     hasActiveSession = false;
     collectionsStore = [];
+    recentConversationsStore = [];
     refreshCallCount = 0;
   });
 
@@ -287,7 +314,7 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     expect(screen.getByTestId('session-loading')).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /sign in to your account/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /^sign in$/i })).toBeInTheDocument();
     });
   });
 
@@ -313,6 +340,158 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
       expect(screen.getByText('Transformer Papers')).toBeInTheDocument();
     });
     expect(refreshCallCount).toBe(1);
+  });
+
+  it('navigates between Home, the full collections library, and collection documents', async () => {
+    const user = userEvent.setup();
+    hasActiveSession = true;
+    collectionsStore = [initialCollection];
+
+    renderApp(['/']);
+
+    const mainContent = within(await screen.findByRole('main'));
+    const workspaceNavigation = await screen.findByRole('navigation', {
+      name: 'Primary navigation',
+    });
+    const dashboardLink = within(workspaceNavigation).getByRole('link', { name: 'Home' });
+    const collectionsLink = within(workspaceNavigation).getByRole('link', { name: 'Collections' });
+
+    await waitFor(() => {
+      expect(dashboardLink).toHaveAttribute('aria-current', 'page');
+    });
+
+    expect(collectionsLink).not.toHaveAttribute('aria-current');
+    expect(
+      screen.queryByRole('complementary', { name: 'Primary navigation' }),
+    ).not.toBeInTheDocument();
+
+    await user.click(collectionsLink);
+    await waitFor(() => {
+      expect(collectionsLink).toHaveAttribute('aria-current', 'page');
+    });
+    expect(dashboardLink).not.toHaveAttribute('aria-current');
+    expect(mainContent.getByRole('heading', { name: 'Collections', level: 2 })).toBeInTheDocument();
+    expect(mainContent.getByRole('searchbox', { name: 'Search collections' })).toBeInTheDocument();
+
+    await user.click(dashboardLink);
+    await waitFor(() => {
+      expect(dashboardLink).toHaveAttribute('aria-current', 'page');
+    });
+    expect(collectionsLink).not.toHaveAttribute('aria-current');
+
+    await user.click(mainContent.getByRole('link', { name: 'View all collections' }));
+    await waitFor(() => {
+      expect(collectionsLink).toHaveAttribute('aria-current', 'page');
+    });
+    await user.click(dashboardLink);
+
+    await user.click(mainContent.getByRole('link', { name: 'Open Transformer Papers' }));
+    await mainContent.findByRole('heading', { name: 'Transformer Papers' });
+
+    const collectionWorkspaceNavigation = within(
+      await screen.findByRole('navigation', { name: 'Primary navigation' }),
+    );
+    expect(
+      collectionWorkspaceNavigation.getByRole('link', { name: 'Collections' }),
+    ).toHaveAttribute('aria-current', 'location');
+    expect(collectionWorkspaceNavigation.getByRole('link', { name: 'Home' })).not.toHaveAttribute(
+      'aria-current',
+    );
+    const collectionNavigation = await screen.findByRole('navigation', {
+      name: 'Collection tabs',
+    });
+    expect(within(collectionNavigation).getByRole('link', { name: 'Documents' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(
+      within(collectionNavigation).getByRole('link', { name: 'Conversations' }),
+    ).not.toHaveAttribute('aria-current');
+  });
+
+  it('shows collection conversations without creating a conversation or sending a chat request', async () => {
+    hasActiveSession = true;
+    collectionsStore = [initialCollection];
+    recentConversationsStore = [
+      {
+        id: 'existing-conversation',
+        collection_id: initialCollection.id,
+        title: 'Existing research thread',
+        provider: 'gemini',
+        model: 'gemini-3.5-flash-lite',
+        selected_document_ids: [],
+        message_count: 4,
+        last_message_at: '2026-12-14T12:00:00Z',
+        created_at: '2026-12-14T11:00:00Z',
+        updated_at: '2026-12-14T12:00:00Z',
+      },
+    ];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    renderApp(['/collections/col-1/conversations']);
+
+    const mainContent = within(await screen.findByRole('main'));
+    expect(await mainContent.findByText('Existing research thread')).toBeInTheDocument();
+    expect(mainContent.getByText('Gemini · 4 messages')).toBeInTheDocument();
+    expect(mainContent.getByRole('button', { name: 'New chat' })).toBeInTheDocument();
+    expect(
+      within(await screen.findByRole('navigation', { name: 'Primary navigation' })).getByRole(
+        'link',
+        { name: 'Collections' },
+      ),
+    ).toHaveAttribute('aria-current', 'location');
+
+    const createOrStreamCalls = fetchSpy.mock.calls.filter(([url, init]) => {
+      if (typeof url !== 'string') {
+        return false;
+      }
+      const method = init?.method?.toUpperCase() ?? 'GET';
+      return (
+        (url.includes('/collections/col-1/conversations') && method === 'POST') ||
+        url.includes('/messages/stream') ||
+        (url.endsWith('/llm/models') && method === 'GET')
+      );
+    });
+    expect(createOrStreamCalls).toHaveLength(0);
+  });
+
+  it('shows three recent collection cards and five recent conversation links on Home', async () => {
+    hasActiveSession = true;
+    collectionsStore = Array.from({ length: 5 }, (_, index) => ({
+      ...initialCollection,
+      id: `collection-${String(index + 1)}`,
+      name: `Recent collection ${String(index + 1)}`,
+      description: `Description ${String(index + 1)}`,
+      updated_at: `2026-12-${String(15 - index).padStart(2, '0')}T11:00:00Z`,
+    }));
+    recentConversationsStore = Array.from({ length: 6 }, (_, index) => ({
+      id: `conversation-${String(index + 1)}`,
+      collection_id: 'collection-1',
+      title: `Recent conversation ${String(index + 1)}`,
+      provider: index % 2 === 0 ? 'groq' : 'gemini',
+      model: index % 2 === 0 ? 'openai/gpt-oss-120b' : 'gemini-3.5-flash-lite',
+      selected_document_ids: [],
+      message_count: index + 2,
+      last_message_at: `2026-12-${String(15 - index).padStart(2, '0')}T11:00:00Z`,
+      created_at: '2026-12-14T10:00:00Z',
+      updated_at: `2026-12-${String(15 - index).padStart(2, '0')}T11:00:00Z`,
+    }));
+
+    renderApp(['/']);
+    const mainContent = within(await screen.findByRole('main'));
+    const primaryNavigation = within(
+      await screen.findByRole('navigation', { name: 'Primary navigation' }),
+    );
+
+    expect(primaryNavigation.getAllByRole('link')).toHaveLength(2);
+    expect(mainContent.getAllByRole('link', { name: /^Open Recent collection/ })).toHaveLength(3);
+    expect(mainContent.getByRole('link', { name: /Recent conversation 1/ })).toHaveAttribute(
+      'href',
+      '/collections/collection-1/chat/conversation-1',
+    );
+    expect(mainContent.getAllByRole('link', { name: /Recent conversation/ })).toHaveLength(5);
+    expect(mainContent.queryByText('Recent conversation 6')).not.toBeInTheDocument();
+    expect(mainContent.getByText('Groq · 2 messages')).toBeInTheDocument();
   });
 
   it('deduplicates concurrent refresh callers and concurrent 401 retries into one network call', async () => {
@@ -406,9 +585,7 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     renderApp(['/register']);
 
     await waitFor(() => {
-      expect(
-        screen.getByRole('heading', { name: /create your adigo account/i }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /create an account/i })).toBeInTheDocument();
     });
 
     await user.type(screen.getByLabelText(/full name/i), 'Ada Lovelace');
@@ -427,7 +604,7 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     await user.click(screen.getByRole('button', { name: /create account/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /sign in to your account/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /^sign in$/i })).toBeInTheDocument();
     });
     expect(screen.getByText(/account created successfully/i)).toBeInTheDocument();
   });
@@ -438,9 +615,10 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     collectionsStore = [initialCollection];
 
     renderApp(['/']);
+    const mainContent = within(await screen.findByRole('main'));
 
     await waitFor(() => {
-      expect(screen.getByText('Transformer Papers')).toBeInTheDocument();
+      expect(mainContent.getByText('Transformer Papers')).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: /new collection/i }));
@@ -449,7 +627,7 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     await user.click(screen.getByRole('button', { name: /create collection/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('RAG Benchmarks')).toBeInTheDocument();
+      expect(mainContent.getByText('RAG Benchmarks')).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: /edit rag benchmarks/i }));
@@ -459,7 +637,7 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     await user.click(screen.getByRole('button', { name: /save changes/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('RAG Benchmarks v2')).toBeInTheDocument();
+      expect(mainContent.getByText('RAG Benchmarks v2')).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: /delete rag benchmarks v2/i }));
@@ -467,19 +645,67 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     await user.click(screen.getByRole('button', { name: /^delete collection$/i }));
 
     await waitFor(() => {
-      expect(screen.queryByText('RAG Benchmarks v2')).not.toBeInTheDocument();
+      expect(mainContent.queryByText('RAG Benchmarks v2')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole('link', { name: /^open$/i }));
+    await user.click(mainContent.getByRole('link', { name: 'Open Transformer Papers' }));
     await waitFor(() => {
       expect(screen.getByText(/no documents uploaded yet/i)).toBeInTheDocument();
     });
 
+    await user.click(screen.getByRole('button', { name: 'Account menu' }));
     await user.click(screen.getByRole('button', { name: /sign out/i }));
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /sign in to your account/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /^sign in$/i })).toBeInTheDocument();
     });
     expect(hasActiveSession).toBe(false);
+  });
+
+  it('traps dialog focus and restores it to the trigger when closed with Escape', async () => {
+    const user = userEvent.setup();
+    hasActiveSession = true;
+    renderApp(['/']);
+
+    const trigger = await screen.findByRole('button', { name: /new collection/i });
+    await user.click(trigger);
+
+    const dialog = screen.getByRole('dialog', { name: /create knowledge collection/i });
+    const closeButton = screen.getByRole('button', { name: /close dialog/i });
+    expect(closeButton).toHaveFocus();
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(screen.getByRole('button', { name: /create collection/i })).toHaveFocus();
+
+    await user.keyboard('{Tab}');
+    expect(closeButton).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(dialog).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('keeps the collection active in the compact navbar and restores account-menu focus on Escape', async () => {
+    const user = userEvent.setup();
+    hasActiveSession = true;
+    collectionsStore = [initialCollection];
+    renderApp(['/collections/col-1']);
+
+    const navigation = within(
+      await screen.findByRole('navigation', { name: 'Primary navigation' }),
+    );
+    expect(navigation.getByRole('link', { name: 'Collections' })).toHaveAttribute(
+      'aria-current',
+      'location',
+    );
+    const trigger = screen.getByRole('button', { name: 'Account menu' });
+    await user.click(trigger);
+
+    expect(screen.getByRole('group', { name: 'Account options' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /switch to .* theme/i })).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Account options' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 
   it('displays API error when collection loading fails and handles degraded health indicator', async () => {
@@ -520,13 +746,13 @@ describe('ADIGO Phase 2 Auth & Collections Frontend', () => {
     });
   });
 
-  it('shows operational health indicator and NotFoundPage for unknown authenticated routes', async () => {
+  it('keeps the not-found route and returns to Home for the health summary', async () => {
+    const user = userEvent.setup();
     hasActiveSession = true;
     renderApp(['/non-existent-route']);
 
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /page not found/i })).toBeInTheDocument();
-    });
+    expect(await screen.findByRole('heading', { name: /page not found/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: /back to dashboard/i }));
     await waitFor(() => {
       expect(screen.getByTestId('health-status-badge')).toHaveTextContent(
         'All systems operational',

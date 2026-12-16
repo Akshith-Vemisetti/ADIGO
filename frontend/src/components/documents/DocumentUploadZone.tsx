@@ -65,6 +65,8 @@ export function DocumentUploadZone({ collectionId }: DocumentUploadZoneProps) {
   return (
     <div className="space-y-3">
       <div
+        role="region"
+        aria-label="Document upload area"
         onDragOver={(event) => {
           event.preventDefault();
           if (!uploadMutation.isPending) {
@@ -76,7 +78,7 @@ export function DocumentUploadZone({ collectionId }: DocumentUploadZoneProps) {
         }}
         onDrop={handleDrop}
         className={cn(
-          'flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors',
+          'flex flex-col gap-3 rounded-xl border-2 border-dashed bg-background px-3 py-3 text-left transition-colors sm:flex-row sm:items-center sm:justify-between sm:px-4',
           isDragging
             ? 'border-primary bg-primary/5'
             : 'border-border bg-muted/30 hover:border-primary/50',
@@ -93,39 +95,47 @@ export function DocumentUploadZone({ collectionId }: DocumentUploadZoneProps) {
           data-testid="document-file-input"
         />
 
-        {uploadMutation.isPending ? (
-          <Loader2 className="h-9 w-9 animate-spin text-primary" />
-        ) : (
-          <UploadCloud className="h-9 w-9 text-primary" />
-        )}
-
-        <h3 className="mt-3 text-sm font-semibold text-foreground">
-          {uploadMutation.isPending
-            ? 'Uploading and queueing documents...'
-            : 'Drag and drop documents here'}
-        </h3>
-        <p className="mt-1 max-w-md text-xs text-muted-foreground">
-          Supports PDF, DOCX, TXT, and Markdown (.md) up to 25 MB each (max 10 files per batch).
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground">
+            {uploadMutation.isPending ? (
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+            ) : (
+              <UploadCloud className="h-5 w-5" aria-hidden="true" />
+            )}
+          </span>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-foreground">
+              {uploadMutation.isPending
+                ? 'Uploading and queueing documents...'
+                : 'Drag and drop documents here'}
+            </h3>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              PDF, DOCX, TXT, Markdown · 25 MB per file · Up to 10 files per batch
+            </p>
+          </div>
+        </div>
+        <p className="sr-only" role="status" aria-live="polite">
+          {uploadMutation.isPending ? 'Uploading and queueing documents.' : ''}
         </p>
 
         <Button
           type="button"
           variant="outline"
           size="sm"
-          className="mt-4"
+          className="shrink-0"
           disabled={uploadMutation.isPending}
           onClick={() => {
             inputRef.current?.click();
           }}
         >
-          Choose files
+          Choose Files
         </Button>
       </div>
 
       {clientError ? (
         <div
           role="alert"
-          className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-700 dark:text-rose-300"
+          className="flex items-start justify-between gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-sm text-danger"
         >
           <span className="flex items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0" />
@@ -137,7 +147,7 @@ export function DocumentUploadZone({ collectionId }: DocumentUploadZoneProps) {
               setClientError(null);
             }}
             aria-label="Dismiss upload error"
-            className="rounded p-0.5 hover:bg-rose-500/20"
+            className="rounded p-0.5 hover:bg-danger/20"
           >
             <X className="h-4 w-4" />
           </button>
@@ -149,7 +159,7 @@ export function DocumentUploadZone({ collectionId }: DocumentUploadZoneProps) {
           {batchResult.accepted.length > 0 ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-emerald-700 dark:text-emerald-300"
+              className="flex items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/10 px-3.5 py-2.5 text-sm text-success"
             >
               <span className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -162,7 +172,7 @@ export function DocumentUploadZone({ collectionId }: DocumentUploadZoneProps) {
                   setBatchResult(null);
                 }}
                 aria-label="Dismiss upload summary"
-                className="rounded p-0.5 hover:bg-emerald-500/20"
+                className="rounded p-0.5 hover:bg-success/20"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -172,7 +182,7 @@ export function DocumentUploadZone({ collectionId }: DocumentUploadZoneProps) {
           {batchResult.rejected.length > 0 ? (
             <div
               role="alert"
-              className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200"
+              className="space-y-1.5 rounded-lg border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs text-warning"
             >
               <p className="font-semibold">
                 {batchResult.rejected.length}{' '}

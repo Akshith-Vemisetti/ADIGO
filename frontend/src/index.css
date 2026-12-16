@@ -1,5 +1,7 @@
 @import 'tailwindcss';
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -15,52 +17,129 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-border: var(--border);
   --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-danger-action: var(--danger-action);
 }
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
-  --card: #ffffff;
-  --card-foreground: #0f172a;
-  --primary: #2563eb;
+  color-scheme: light;
+  --background: #f6f2e9;
+  --foreground: #232720;
+  --card: #fcfaf5;
+  --card-foreground: #232720;
+  --primary: #244a39;
   --primary-foreground: #ffffff;
-  --secondary: #f1f5f9;
-  --secondary-foreground: #1e293b;
-  --muted: #f1f5f9;
-  --muted-foreground: #64748b;
-  --accent: #f1f5f9;
-  --accent-foreground: #0f172a;
-  --border: #e2e8f0;
-  --ring: #2563eb;
+  --secondary: #e8e4da;
+  --secondary-foreground: #30362e;
+  --muted: #eeeadf;
+  --muted-foreground: #62685e;
+  --accent: #dee7d9;
+  --accent-foreground: #244a39;
+  --border: #d8d2c4;
+  --ring: #456b55;
+  --success: #28603e;
+  --warning: #845d18;
+  --danger: #a33a32;
+  --danger-action: #a33a32;
+  --font-editorial: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --font-body: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --space-page: clamp(0.75rem, 2.25vw, 1.75rem);
+  --space-section: 2rem;
+  --control-height: 2.75rem;
+  --border-width: 1px;
+  --reading-width: 70ch;
+  --radius-control: 0.625rem;
+  --radius-card: 0.875rem;
+  --shadow-card: 0 1px 2px rgb(35 39 32 / 5%), 0 8px 24px rgb(35 39 32 / 3%);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--ring) 28%, transparent);
 }
 
 .dark {
-  --background: #090d16;
-  --foreground: #f8fafc;
-  --card: #111827;
-  --card-foreground: #f8fafc;
-  --primary: #3b82f6;
-  --primary-foreground: #ffffff;
-  --secondary: #1e293b;
-  --secondary-foreground: #e2e8f0;
-  --muted: #1e293b;
-  --muted-foreground: #94a3b8;
-  --accent: #1e293b;
-  --accent-foreground: #f8fafc;
-  --border: #1f2937;
-  --ring: #60a5fa;
+  color-scheme: dark;
+  --background: #1d211c;
+  --foreground: #eee9dc;
+  --card: #252a23;
+  --card-foreground: #eee9dc;
+  --primary: #9ab99a;
+  --primary-foreground: #17231a;
+  --secondary: #343a31;
+  --secondary-foreground: #e8e4d8;
+  --muted: #30362f;
+  --muted-foreground: #b0b3a5;
+  --accent: #354336;
+  --accent-foreground: #dbe8d6;
+  --border: #454b40;
+  --ring: #a8c3a0;
+  --success: #9bc79d;
+  --warning: #e2bd78;
+  --danger: #efaaa0;
+  --danger-action: #81372f;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 18%), 0 12px 30px rgb(0 0 0 / 14%);
+}
+
+* {
+  border-color: var(--border);
 }
 
 body {
+  min-width: 320px;
+  min-height: 100dvh;
   background-color: var(--background);
   color: var(--foreground);
-  font-family:
-    Inter,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Roboto,
-    sans-serif;
+  font-family: var(--font-body);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-editorial);
+  font-weight: 600;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 84%, transparent);
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+@media (max-width: 1023px) {
+  [data-mobile-closed='true'] {
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (max-width: 639px) {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
 }

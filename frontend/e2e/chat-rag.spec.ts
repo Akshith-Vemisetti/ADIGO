@@ -8,6 +8,7 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     page,
   }) => {
     test.setTimeout(180_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
     const suffix = `${String(Date.now())}-${Math.random().toString(36).slice(2, 7)}`;
     const email = `chat_e2e_${suffix}@example.com`;
     const password = 'chat-strong-password-123';
@@ -35,22 +36,23 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     await page.getByLabel(/confirm password/i).fill(password);
     await page.getByRole('button', { name: /create account/i }).click();
 
-    await expect(page.getByRole('heading', { name: /sign in to your account/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^sign in$/i })).toBeVisible();
     await page.getByLabel(/email/i).fill(email);
     await page.getByLabel(/^password$/i).fill(password);
     await page.getByRole('button', { name: /^sign in$/i }).click();
     await expect(page.getByText(`Welcome back, ${fullName}`)).toBeVisible();
-    await expect(page.getByText('Phase 7 Build')).toBeVisible();
-    await expect(page.getByText('Production Hardening')).toBeVisible();
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: 'Recent collections', exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: 'Recent conversations' }),
+    ).toBeVisible();
 
     // 2. Create collection & upload two complementary documents (Markdown + TXT)
     await page.getByRole('button', { name: /new collection/i }).click();
     await page.getByLabel(/^name$/i).fill(collectionName);
     await page.getByRole('button', { name: /^create collection$/i }).click();
-    await page
-      .getByRole('link', { name: /^open$/i })
-      .first()
-      .click();
+    await page.getByRole('link', { name: `Open ${collectionName}` }).click();
 
     const uploadPromise = page.waitForResponse(
       (res) => res.url().includes('/documents') && res.request().method() === 'POST',
@@ -263,9 +265,16 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
       });
     }
 
-    // 3. Open Chat -> create conversation -> confirm Groq default
-    await page.getByTestId('open-research-chat-button').click();
-    await page.getByTestId('new-conversation-button').click();
+    // 3. Open the collection's Conversations tab -> create conversation -> confirm Groq default
+    await page
+      .getByRole('navigation', { name: 'Collection tabs' })
+      .getByRole('link', { name: 'Conversations' })
+      .click();
+    await page.getByRole('button', { name: 'New chat' }).click();
+    const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' });
+    await expect(breadcrumb.getByRole('link', { name: 'Collections' })).toBeVisible();
+    await expect(breadcrumb.getByRole('link', { name: collectionName })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'New Chat' })).toBeVisible();
     const modelSelect = page.getByTestId('model-selector');
     await expect(modelSelect).toHaveValue('groq:openai/gpt-oss-120b');
 
@@ -276,12 +285,45 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     await expect(page.getByTestId('streaming-assistant-bubble')).not.toBeVisible({
       timeout: 10_000,
     });
+    await expect(page.getByRole('heading', { level: 1 })).not.toHaveText(collectionName);
 
     // Open citation badge [1]
     await page.getByTestId('citation-badge-1').first().click();
     await expect(page.getByTestId('citation-source-panel')).toBeVisible();
     await expect(page.getByTestId('citation-source-panel')).toContainText(filename1);
     await expect(page.getByTestId('citation-section-badge')).toBeVisible();
+    await page.getByRole('button', { name: /close citation panel/i }).click();
+    await expect(page.getByTestId('citation-source-panel')).not.toBeVisible();
+
+    const toolbarBounds = await page.getByTestId('chat-settings').boundingBox();
+    const transcriptBounds = await page.getByTestId('chat-transcript').boundingBox();
+    expect(toolbarBounds).not.toBeNull();
+    expect(transcriptBounds).not.toBeNull();
+    const toolbarHeight = Math.round(toolbarBounds?.height ?? 0);
+    const transcriptHeight = Math.round(transcriptBounds?.height ?? 0);
+    console.log(
+      `[chat layout 1440x900, citation closed] toolbar=${String(toolbarHeight)}px transcript=${String(transcriptHeight)}px`,
+    );
+    expect(toolbarHeight).toBeLessThan(80);
+    expect(transcriptHeight).toBeGreaterThan(467);
+    await page.screenshot({ path: test.info().outputPath('chat-desktop-light.png') });
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const shortTranscriptBounds = await page.getByTestId('chat-transcript').boundingBox();
+    const shortComposerBounds = await page.locator('form').boundingBox();
+    const shortTranscriptHeight = Math.round(shortTranscriptBounds?.height ?? 0);
+    const shortComposerBottom = (shortComposerBounds?.y ?? 0) + (shortComposerBounds?.height ?? 0);
+    const shortPageWidth = await page
+      .locator('html')
+      .evaluate((root: { scrollWidth: number }) => root.scrollWidth);
+    const shortViewportWidth = page.viewportSize()?.width ?? 0;
+    console.log(
+      `[chat layout 1366x768] transcript=${String(shortTranscriptHeight)}px composerBottom=${String(shortComposerBottom)}px pageWidth=${String(shortPageWidth)}px`,
+    );
+    expect(shortTranscriptHeight).toBeGreaterThan(300);
+    expect(shortComposerBottom).toBeLessThanOrEqual(768);
+    expect(shortPageWidth).toBeLessThanOrEqual(shortViewportWidth);
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // 4b. Follow-up question with Groq preserving original wording
     await page.getByTestId('chat-question-input').fill('What reranker does it use after fusion?');
@@ -312,19 +354,63 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
       .first()
       .click();
     await expect(page.getByTestId('citation-source-panel')).toContainText(filename2);
+    await page.screenshot({ path: test.info().outputPath('chat-desktop-light-citation.png') });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileTranscriptBounds = await page.getByTestId('chat-transcript').boundingBox();
+    const mobileComposerBounds = await page.locator('form').boundingBox();
+    const mobilePageWidth = await page
+      .locator('html')
+      .evaluate((root: { scrollWidth: number }) => root.scrollWidth);
+    const mobileViewportWidth = page.viewportSize()?.width ?? 0;
+    const mobileTranscriptHeight = Math.round(mobileTranscriptBounds?.height ?? 0);
+    const mobileComposerBottom =
+      (mobileComposerBounds?.y ?? 0) + (mobileComposerBounds?.height ?? 0);
+    console.log(
+      `[chat layout 390x844] transcript=${String(mobileTranscriptHeight)}px composerBottom=${String(mobileComposerBottom)}px pageWidth=${String(mobilePageWidth)}px`,
+    );
+    expect(mobilePageWidth).toBeLessThanOrEqual(mobileViewportWidth);
+    expect(mobileTranscriptHeight).toBeGreaterThan(100);
+    expect(mobileComposerBottom).toBeLessThanOrEqual(844);
+    await page.screenshot({ path: test.info().outputPath('chat-mobile-light-citation.png') });
+
+    await page.getByRole('button', { name: /close citation panel/i }).click();
+    await page.screenshot({ path: test.info().outputPath('chat-mobile-light.png') });
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await expect(page.getByRole('button', { name: 'Switch to light theme' })).toBeVisible();
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page
+      .locator('[data-testid^="source-chip-"]')
+      .filter({ hasText: filename2 })
+      .first()
+      .click();
+    await expect(page.getByTestId('citation-source-panel')).toContainText(filename2);
+    await page.screenshot({ path: test.info().outputPath('chat-mobile-dark-citation.png') });
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // 6. Reload browser -> confirm session & persisted messages remain
     await page.reload();
     await expect(page.getByText(/MongoDB/i).first()).toBeVisible({ timeout: 20_000 });
 
-    // 7. Delete conversation -> navigate back to collection -> delete collection -> logout
+    // 7. Delete the conversation from its collection list
+    await page
+      .getByRole('navigation', { name: 'Collection tabs' })
+      .getByRole('link', { name: 'Conversations' })
+      .click();
+    await page
+      .getByLabel(/^Actions for /)
+      .first()
+      .click();
     await page
       .getByRole('button', { name: /^Delete /i })
       .first()
       .click();
     await page.getByTestId('confirm-delete-conversation-button').click();
-    await page.getByRole('link', { name: /documents/i }).click();
-    await expect(page.getByRole('heading', { name: collectionName })).toBeVisible();
+    await page.getByRole('main').getByRole('link', { name: 'Documents', exact: true }).click();
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: collectionName }),
+    ).toBeVisible();
 
     await page
       .getByRole('button', { name: /^Delete$/i })
@@ -333,7 +419,8 @@ test.describe('ADIGO Phase 6 Adaptive Retrieval & Grounded RAG Chat E2E', () => 
     await page.getByRole('button', { name: /^Delete collection$/i }).click();
     await expect(page).toHaveURL('/');
 
-    await page.getByRole('button', { name: /sign out|logout/i }).click();
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('button', { name: /sign out/i }).click();
     await expect(page).toHaveURL('/login');
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

@@ -1,4 +1,3 @@
-import { Cpu } from 'lucide-react';
 import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -15,9 +14,8 @@ interface ModelSelectorProps {
 }
 
 function modelLabel(item: LLMModelInfo): string {
-  const shortDesc =
-    item.provider === 'groq' ? 'Fast, strong general answers' : 'Efficient alternative';
-  return `${item.display_name} (${item.provider_name} · Cloud · ${shortDesc})`;
+  const providerName = item.provider === 'gemini' ? 'Gemini' : item.provider_name;
+  return `${providerName} · ${item.display_name}`;
 }
 
 export function ModelSelector({
@@ -31,6 +29,9 @@ export function ModelSelector({
   const [pendingSwitch, setPendingSwitch] = useState<LLMModelInfo | null>(null);
 
   const currentKey = `${selectedProvider}:${selectedModel}`;
+  const selectedModelInfo = models.find(
+    (item) => item.provider === selectedProvider && item.model === selectedModel,
+  );
 
   const handleChange = (nextKey: string) => {
     const matched = models.find((item) => `${item.provider}:${item.model}` === nextKey);
@@ -48,37 +49,32 @@ export function ModelSelector({
   };
 
   return (
-    <div className="space-y-1">
-      <div className="flex items-center gap-2">
-        <Cpu className="h-3.5 w-3.5 shrink-0 text-primary" />
-        <label htmlFor="chat-model-select" className="text-xs font-medium text-muted-foreground">
-          Model
-        </label>
-        <select
-          id="chat-model-select"
-          aria-label="Select LLM model"
-          data-testid="model-selector"
-          value={currentKey}
-          disabled={disabled || models.length === 0}
-          onChange={(event) => {
-            handleChange(event.target.value);
-          }}
-          className="h-8 max-w-full rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-        >
-          {models.map((item) => {
-            const key = `${item.provider}:${item.model}`;
-            return (
-              <option key={key} value={key} disabled={!item.configured}>
-                {modelLabel(item)}
-                {item.configured ? '' : ' — Not configured'}
-              </option>
-            );
-          })}
-        </select>
-      </div>
-      <p className="text-[11px] text-muted-foreground">
-        Retrieved excerpts are sent to the selected cloud provider for answer generation.
-      </p>
+    <div className="min-w-0" role="group" aria-labelledby="chat-model-label">
+      <label id="chat-model-label" htmlFor="chat-model-select" className="sr-only">
+        Model
+      </label>
+      <select
+        id="chat-model-select"
+        aria-label="Select LLM model"
+        aria-describedby={selectedModelInfo ? 'chat-model-help' : undefined}
+        data-testid="model-selector"
+        value={currentKey}
+        disabled={disabled || models.length === 0}
+        onChange={(event) => {
+          handleChange(event.target.value);
+        }}
+        className="h-10 w-fit min-w-[13rem] max-w-full rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+      >
+        {models.map((item) => {
+          const key = `${item.provider}:${item.model}`;
+          return (
+            <option key={key} value={key} disabled={!item.configured}>
+              {modelLabel(item)}
+              {item.configured ? '' : ' — Not configured'}
+            </option>
+          );
+        })}
+      </select>
 
       <Dialog
         open={Boolean(pendingSwitch)}
